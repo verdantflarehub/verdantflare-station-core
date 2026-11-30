@@ -7,7 +7,7 @@ import (
 )
 
 func TestConfig(t *testing.T) {
-	for _, key := range []string{"STATION_DATABASE_URL", "STATION_ID", "STATION_LISTEN_ADDR", "STATION_BOOTSTRAP_TOKEN", "STATION_LOG_LEVEL", "STATION_SESSION_TTL", "STATION_CONTRACTS_MAJOR"} {
+	for _, key := range []string{"STATION_DATABASE_URL", "STATION_ID", "STATION_LISTEN_ADDR", "STATION_BOOTSTRAP_TOKEN", "STATION_LOG_LEVEL", "STATION_SESSION_TTL", "STATION_CONTRACTS_MAJOR", "STATION_IDENTITY_LISTEN_ADDR", "STATION_IDENTITY_TLS_CERT_FILE", "STATION_IDENTITY_TLS_KEY_FILE", "STATION_DESKTOP_RUNTIME_CONFIG_FILE"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("STATION_DATABASE_URL", "postgres://localhost/station")
@@ -23,5 +23,58 @@ func TestConfig(t *testing.T) {
 				t.Fatal("invalid setting accepted")
 			}
 		})
+	}
+}
+
+func TestIdentityListenerRequiresExplicitSeparateTLS(t *testing.T) {
+	for _, key := range []string{"STATION_LISTEN_ADDR", "STATION_BOOTSTRAP_TOKEN", "STATION_LOG_LEVEL", "STATION_SESSION_TTL", "STATION_CONTRACTS_MAJOR", "STATION_IDENTITY_LISTEN_ADDR", "STATION_IDENTITY_TLS_CERT_FILE", "STATION_IDENTITY_TLS_KEY_FILE", "STATION_DESKTOP_RUNTIME_CONFIG_FILE"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("STATION_DATABASE_URL", "postgres://localhost/station")
+	t.Setenv("STATION_ID", uuid.Must(uuid.NewV7()).String())
+	if c, err := Load(); err != nil || c.IdentityListen != "" {
+		t.Fatal("unconfigured identity listener enabled")
+	}
+	t.Setenv("STATION_IDENTITY_LISTEN_ADDR", "127.0.0.1:5051")
+	if _, err := Load(); err == nil {
+		t.Fatal("identity listener accepted absent TLS")
+	}
+	t.Setenv("STATION_IDENTITY_TLS_CERT_FILE", "/controlled/identity.crt")
+	t.Setenv("STATION_IDENTITY_TLS_KEY_FILE", "/controlled/identity.key")
+	if _, err := Load(); err != nil {
+		t.Fatal("explicit TLS configuration refused", err)
+	}
+	for _, address := range []string{"127.0.0.1:5050", "0.0.0.0:5050", ":5051", "127.0.0.1:0", "127.0.0.1:05051"} {
+		t.Setenv("STATION_IDENTITY_LISTEN_ADDR", address)
+		if _, err := Load(); err == nil {
+			t.Fatal("ambiguous or colliding identity listener accepted")
+		}
+	}
+	t.Setenv("STATION_IDENTITY_LISTEN_ADDR", "127.0.0.1:5051")
+	t.Setenv("STATION_IDENTITY_TLS_KEY_FILE", "relative.key")
+	if _, err := Load(); err == nil {
+		t.Fatal("relative private key reference accepted")
+	}
+}
+
+func TestDesktopRuntimeRequiresExistingExplicitIdentityListener(t *testing.T) {
+	for _, key := range []string{"STATION_LISTEN_ADDR", "STATION_BOOTSTRAP_TOKEN", "STATION_LOG_LEVEL", "STATION_SESSION_TTL", "STATION_CONTRACTS_MAJOR", "STATION_IDENTITY_LISTEN_ADDR", "STATION_IDENTITY_TLS_CERT_FILE", "STATION_IDENTITY_TLS_KEY_FILE", "STATION_DESKTOP_RUNTIME_CONFIG_FILE"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("STATION_DATABASE_URL", "postgres://localhost/station")
+	t.Setenv("STATION_ID", uuid.Must(uuid.NewV7()).String())
+	t.Setenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE", "/controlled/desktop-runtime.json")
+	if _, err := Load(); err == nil {
+		t.Fatal("desktop runtime configured without independent TLS listener")
+	}
+	t.Setenv("STATION_IDENTITY_LISTEN_ADDR", "127.0.0.1:5051")
+	t.Setenv("STATION_IDENTITY_TLS_CERT_FILE", "/controlled/identity.crt")
+	t.Setenv("STATION_IDENTITY_TLS_KEY_FILE", "/controlled/identity.key")
+	if c, err := Load(); err != nil || c.DesktopRuntimeFile != "/controlled/desktop-runtime.json" {
+		t.Fatal("explicit desktop configuration refused")
+	}
+	t.Setenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE", "relative.json")
+	if _, err := Load(); err == nil {
+		t.Fatal("relative desktop configuration accepted")
 	}
 }

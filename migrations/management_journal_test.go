@@ -20,8 +20,8 @@ func TestModelCacheMigrationSequenceAndDDLGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load() failed: %v", err)
 	}
-	if Version != 24 || len(all) != 24 {
-		t.Fatalf("expected Version=24 and 24 migrations, got Version=%d len=%d", Version, len(all))
+	if Version < 24 || len(all) != Version {
+		t.Fatalf("expected complete sequence including migration 24, got Version=%d len=%d", Version, len(all))
 	}
 	if all[21].version != 22 || all[22].version != 23 || all[22].name != "0023_gpu_scheduler_leases_and_residency.sql" {
 		t.Fatalf("unexpected 0022->0023 chain: %+v -> %+v", all[21].name, all[22].name)

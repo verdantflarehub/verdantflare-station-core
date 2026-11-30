@@ -305,7 +305,7 @@ func TestUpgrade22To23To24ChainAndModelCacheGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 24 || all[22].name != "0023_gpu_scheduler_leases_and_residency.sql" || all[23].name != "0024_comfyui_model_cache_and_catalog.sql" {
+	if len(all) != Version || len(all) < 24 || all[22].name != "0023_gpu_scheduler_leases_and_residency.sql" || all[23].name != "0024_comfyui_model_cache_and_catalog.sql" {
 		t.Fatalf("unexpected migration tail: count=%d", len(all))
 	}
 	if _, err = p.Exec(ctx, `CREATE SCHEMA station; CREATE TABLE station.schema_migrations(version integer PRIMARY KEY,name text NOT NULL,checksum text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now());`); err != nil {

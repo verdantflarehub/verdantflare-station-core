@@ -30,7 +30,7 @@ const (
 )
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@-]{2,63}$`)
-var adminScopes = []string{"identity:read", "station:read", "app:read", "app:manage", "model:read", "model:manage"}
+var adminScopes = []string{"identity:read", "identity:member:manage", "identity:mapping:manage", "station:read", "app:read", "app:manage", "model:read", "model:manage"}
 
 type LoginRequest struct {
 	Username       string `json:"username"`
@@ -186,11 +186,12 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 		return out, err
 	}
 	defer tx.Rollback(context.Background())
-	var user, hash, status string
+	var user, status, identityKind string
+	var hash *string
 	var failed int
 	var until *time.Time
 	var version int64
-	err = tx.QueryRow(ctx, `SELECT user_id::text,password_hash,status,failed_logins,locked_until,revocation_version FROM station.users WHERE username=$1 FOR UPDATE`, strings.ToLower(in.Username)).Scan(&user, &hash, &status, &failed, &until, &version)
+	err = tx.QueryRow(ctx, `SELECT user_id::text,password_hash,status,failed_logins,locked_until,revocation_version,identity_kind FROM station.users WHERE username=$1 FOR UPDATE`, strings.ToLower(in.Username)).Scan(&user, &hash, &status, &failed, &until, &version, &identityKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(in.Password))
 		if err = audit(ctx, tx, requestID, "identity.login", "denied", nil, nil, nil); err != nil {
@@ -214,6 +215,10 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 		return out, code
 	}
 	now := time.Now().UTC()
+	if !passwordIdentity(identityKind, hash) {
+		_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(in.Password))
+		return deny(Unauthenticated)
+	}
 	if status != "active" {
 		return deny(Unauthenticated)
 	}
@@ -229,7 +234,7 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 			return out, err
 		}
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+	if bcrypt.CompareHashAndPassword([]byte(*hash), []byte(in.Password)) != nil {
 		failed++
 		var lock *time.Time
 		code := Unauthenticated

@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -23,12 +25,14 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appstate"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/config"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/desktopoauth"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/egress"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/gateway"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/operations"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/releasebinding"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/resources"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/serviceidentity"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/telemetry"
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
@@ -309,10 +313,71 @@ func run() int {
 		logger.Error("invalid_installation_access_configuration")
 		return 1
 	}
-	server := &http.Server{Addr: c.Listen, Handler: &gateway.Server{AppStates: appStates, AppStateCollector: appStateCollector, Identity: service, BootstrapToken: c.BootstrapToken, Logger: logger, Catalog: appCatalog, Operations: ops, Telemetry: telemetryService, BlenderControl: blenderControl, GPUSchedulerControl: gpuSchedulerControl, ModelCacheControl: modelCacheControl, ModelStore: modelStore, Egress: egressService, AppAccess: appAccess, InstallationAccess: installationAccess}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	var businessDirectories map[string]identity.BusinessDirectory
+	if c.DesktopRuntimeFile != "" {
+		directory, directoryErr := gateway.OpenDesktopBusinessDirectory(c.StationID, c.DesktopRuntimeFile)
+		if directoryErr != nil {
+			logger.Error("business_directory_initialization_unavailable")
+			return 1
+		}
+		if directory != nil {
+			businessDirectories = map[string]identity.BusinessDirectory{"verdantflare-center": directory}
+		}
+	}
+	businessIdentity, err := identity.NewBusinessService(service, businessDirectories)
+	if err != nil {
+		logger.Error("invalid_business_identity_configuration")
+		return 1
+	}
+	server := &http.Server{Addr: c.Listen, Handler: &gateway.Server{AppStates: appStates, AppStateCollector: appStateCollector, Identity: service, BusinessIdentity: businessIdentity, BootstrapToken: c.BootstrapToken, Logger: logger, Catalog: appCatalog, Operations: ops, Telemetry: telemetryService, BlenderControl: blenderControl, GPUSchedulerControl: gpuSchedulerControl, ModelCacheControl: modelCacheControl, ModelStore: modelStore, Egress: egressService, AppAccess: appAccess, InstallationAccess: installationAccess}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	server.BaseContext = func(net.Listener) context.Context { return ctx }
-	done := make(chan error, 1)
+	defer server.Close()
+	var identityServer *http.Server
+	if c.IdentityListen != "" {
+		certificate, tlsErr := tls.LoadX509KeyPair(c.IdentityCertFile, c.IdentityKeyFile)
+		if tlsErr != nil {
+			logger.Error("identity_listener_configuration_invalid")
+			return 1
+		}
+		var handler http.Handler
+		if c.DesktopRuntimeFile != "" {
+			runtime, runtimeErr := gateway.OpenDesktopIdentityRuntime(ctx, pool, c.StationID, c.DesktopRuntimeFile)
+			if runtimeErr != nil {
+				logger.Error("desktop_identity_initialization_unavailable")
+				return 1
+			}
+			defer runtime.Close()
+			handler = runtime
+		} else {
+			registry, registryErr := serviceidentity.New(pool, c.StationID, "core")
+			registration, registrationErr := desktopoauth.NewRegistrationService(pool, c.StationID)
+			revocation, revocationErr := desktopoauth.NewRevocationService(pool, c.StationID)
+			if registryErr != nil || registrationErr != nil || revocationErr != nil {
+				logger.Error("identity_listener_configuration_invalid")
+				return 1
+			}
+			var handlerErr error
+			handler, handlerErr = gateway.NewDesktopIdentityHandler(registry, registration, revocation)
+			if handlerErr != nil {
+				logger.Error("identity_listener_configuration_invalid")
+				return 1
+			}
+		}
+		identityServer = &http.Server{Addr: c.IdentityListen, Handler: handler,
+			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}},
+			ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
+			IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
+			// Native TLS errors can contain remote addresses. Return generic
+			// startup/serve outcomes through the controlled logger instead.
+			ErrorLog: log.New(io.Discard, "", 0)}
+		identityServer.BaseContext = func(net.Listener) context.Context { return ctx }
+		defer identityServer.Close()
+	}
+	done := make(chan error, 2)
 	go func() { done <- server.ListenAndServe() }()
+	if identityServer != nil {
+		go func() { done <- identityServer.ListenAndServeTLS("", "") }()
+	}
 	logger.Info("station_core_starting", "version", gateway.Version, "station_id", c.StationID, "listen", c.Listen, "contracts_major", migrations.ContractsMajor, "migration_version", migrations.Version, "session_ttl", c.SessionTTL.String(), "login_failure_limit", 5, "account_lock_duration", "15m", "log_level", c.LogLevel)
 	select {
 	case err = <-done:
@@ -326,6 +391,11 @@ func run() int {
 		if server.Shutdown(shutdownCtx) != nil {
 			_ = server.Close()
 			logger.Error("shutdown_timeout")
+			return 1
+		}
+		if identityServer != nil && identityServer.Shutdown(shutdownCtx) != nil {
+			_ = identityServer.Close()
+			logger.Error("identity_shutdown_timeout")
 			return 1
 		}
 	}

@@ -31,7 +31,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
 
-const Version = "0.3.51"
+const Version = "0.3.66"
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 
@@ -55,21 +55,22 @@ type StationHealth struct {
 	RequestID  string            `json:"request_id"`
 }
 type Server struct {
-	AppStates          *appstate.Service
-	AppStateCollector  *appstate.CollectorHandler
-	Identity           *identity.Service
-	BootstrapToken     string
-	Logger             *slog.Logger
-	Catalog            *catalog.Service
-	Operations         *operations.Service
-	Telemetry          *telemetry.Service
+	AppStates           *appstate.Service
+	AppStateCollector   *appstate.CollectorHandler
+	Identity            *identity.Service
+	BusinessIdentity    *identity.BusinessService
+	BootstrapToken      string
+	Logger              *slog.Logger
+	Catalog             *catalog.Service
+	Operations          *operations.Service
+	Telemetry           *telemetry.Service
 	BlenderControl      *BlenderControl
 	GPUSchedulerControl *RuntimeControl
 	ModelCacheControl   *RuntimeControl
 	ModelStore          resources.ModelStore
-	Egress             *egress.Service
-	AppAccess          *AppAccess
-	InstallationAccess *InstallationAccess
+	Egress              *egress.Service
+	AppAccess           *AppAccess
+	InstallationAccess  *InstallationAccess
 }
 type responseWriter struct {
 	http.ResponseWriter
@@ -132,6 +133,21 @@ func failure(w http.ResponseWriter, requestID string, err error) {
 		case identity.Conflict:
 			status = 409
 			message = "Station has already been initialized"
+		case identity.BusinessNotFound:
+			status = 404
+			message = "Business identity was not found"
+		case identity.Precondition:
+			status = 412
+			message = "Identity revision has changed"
+		case identity.MappingExists:
+			status = 409
+			message = "Identity mapping already exists"
+		case identity.MappingInvalid:
+			status = 409
+			message = "Identity mapping is no longer valid"
+		case identity.ProviderUnavailable:
+			status = 503
+			message = "Identity provider is unavailable"
 		}
 	}
 	if status == 401 {
@@ -238,35 +254,41 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routes := map[string]string{
-		transitionPath:                                    "POST",
-		forwardRecoveryPath:                               "POST",
-		"/internal/app-states/v1/stream":                  "POST",
-		"/app-states/v1":                                  "GET",
-		"/appcenter/v1/facts":                             "GET",
-		"/appcenter/v1/commands":                          "POST",
-		"/appcenter/v1/operations":                        "GET",
-		"/internal/v1/app-installations/authorize":        "POST",
-		"/internal/v1/app-installations/authorize-worker": "POST",
-		"/preinstalled/commands":                          "POST",
-		"/internal/v1/app-access":                         "POST",
-		"/internal/v1/app-namespace/migrate":              "POST",
-		"/internal/v1/resources/snapshot":                 "GET",
-		"/internal/v1/resources/workspaces":               "GET",
-		"/internal/v1/resources/workspaces/release":       "POST",
-		"/internal/v1/resources/models":                   "GET",
-		"/internal/v1/resources/gpu-scheduler":            "GET",
-		"/internal/v1/resources/gpu-residency/evict":      "POST",
+		transitionPath:                                     "POST",
+		forwardRecoveryPath:                                "POST",
+		"/internal/app-states/v1/stream":                   "POST",
+		"/app-states/v1":                                   "GET",
+		"/appcenter/v1/facts":                              "GET",
+		"/appcenter/v1/commands":                           "POST",
+		"/appcenter/v1/operations":                         "GET",
+		"/internal/v1/app-installations/authorize":         "POST",
+		"/internal/v1/app-installations/authorize-worker":  "POST",
+		"/preinstalled/commands":                           "POST",
+		"/internal/v1/app-access":                          "POST",
+		"/internal/v1/app-namespace/migrate":               "POST",
+		"/internal/v1/resources/snapshot":                  "GET",
+		"/internal/v1/resources/workspaces":                "GET",
+		"/internal/v1/resources/workspaces/release":        "POST",
+		"/internal/v1/resources/models":                    "GET",
+		"/internal/v1/resources/gpu-scheduler":             "GET",
+		"/internal/v1/resources/gpu-residency/evict":       "POST",
 		"/internal/v1/resources/gpu-residency/force-drain": "POST",
-		"/internal/v1/blender/create":                     "POST",
-		"/internal/v1/blender/start":                      "POST",
-		"/internal/v1/blender/stop":                       "POST",
-		"/internal/v1/blender/destroy":                    "POST",
-		"/internal/v1/blender/access":                     "POST",
-		"/internal/v1/blender/options":                    "POST",
-		"/app-commands":                                   "POST", "/healthz": "GET", "/readyz": "GET", "/identity/bootstrap": "POST", "/identity/login": "POST", "/identity/refresh": "POST", "/identity/logout": "POST", "/identity/me": "GET", "/identity/scopes": "GET", "/station/health": "GET",
+		"/internal/v1/blender/create":                      "POST",
+		"/internal/v1/blender/start":                       "POST",
+		"/internal/v1/blender/stop":                        "POST",
+		"/internal/v1/blender/destroy":                     "POST",
+		"/internal/v1/blender/access":                      "POST",
+		"/internal/v1/blender/options":                     "POST",
+		"/app-commands":                                    "POST", "/healthz": "GET", "/readyz": "GET", "/identity/bootstrap": "POST", "/identity/login": "POST", "/identity/refresh": "POST", "/identity/logout": "POST", "/identity/me": "GET", "/identity/scopes": "GET", "/station/health": "GET",
 		"/api/v1/resources/gpu": "GET", "/api/v1/resources/node": "GET", "/api/v1/resources/summary": "GET", "/api/v1/resources/workloads": "GET", "/api/v1/resources/workspaces": "GET", "/api/v1/resources/workspaces/release": "POST", "/api/v1/resources/models": "GET",
 		"/api/v1/resources/gpu-scheduler": "GET", "/api/v1/resources/gpu-residency/evict": "POST", "/api/v1/resources/gpu-residency/force-drain": "POST"}
 	evictPrefix, evictSHA, isModelEvict := matchModelEvictPath(r.URL.Path)
+	if isBusinessIdentityMutation(r.URL.Path) {
+		routes[r.URL.Path] = "POST"
+	}
+	if r.URL.Path == mappingsPath {
+		routes[r.URL.Path] = "GET, POST"
+	}
 	if isModelEvict {
 		routes[r.URL.Path] = "POST"
 	}
@@ -294,7 +316,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route = r.URL.Path
-	if r.Method != method {
+	if r.Method != method && !(method == "GET, POST" && (r.Method == "GET" || r.Method == "POST")) {
 		w.Header().Set("Allow", method)
 		reply(w, 405, ErrorResponse{"INVALID_ARGUMENT", "Method not allowed", requestID})
 		return
@@ -457,6 +479,14 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID = user.SessionID
+	if route == mappingsPath && r.Method == "GET" {
+		s.businessIdentityList(w, r, requestID, user)
+		return
+	}
+	if isBusinessIdentityMutation(route) {
+		s.businessIdentityMutation(w, r, requestID, user)
+		return
+	}
 	if route == "/appcenter/v1/facts" {
 		s.serveAppCenter(w, r, ctx, requestID, user)
 		return
