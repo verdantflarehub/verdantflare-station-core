@@ -31,7 +31,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
 
-const Version = "0.3.66"
+const Version = "0.3.67"
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 
@@ -283,6 +283,15 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		"/api/v1/resources/gpu": "GET", "/api/v1/resources/node": "GET", "/api/v1/resources/summary": "GET", "/api/v1/resources/workloads": "GET", "/api/v1/resources/workspaces": "GET", "/api/v1/resources/workspaces/release": "POST", "/api/v1/resources/models": "GET",
 		"/api/v1/resources/gpu-scheduler": "GET", "/api/v1/resources/gpu-residency/evict": "POST", "/api/v1/resources/gpu-residency/force-drain": "POST"}
 	evictPrefix, evictSHA, isModelEvict := matchModelEvictPath(r.URL.Path)
+	if r.URL.Path == "/identity/business-me" {
+		routes[r.URL.Path] = "GET"
+	}
+	if r.URL.Path == selfMCPCredentialsPath {
+		routes[r.URL.Path] = "GET, POST"
+	}
+	if selfMCPRevokeID(r.URL.Path) != "" {
+		routes[r.URL.Path] = "POST"
+	}
 	if isBusinessIdentityMutation(r.URL.Path) {
 		routes[r.URL.Path] = "POST"
 	}
@@ -327,6 +336,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	if route == "/identity/business-me" || route == selfMCPCredentialsPath || selfMCPRevokeID(route) != "" {
+		s.selfMCPCredentials(w, r.WithContext(ctx), requestID)
+		return
+	}
 	if isModelEvict && evictPrefix == "/internal/v1/resources/models/" {
 		s.internalResourcesEvictModel(w, r, requestID, evictSHA)
 		return

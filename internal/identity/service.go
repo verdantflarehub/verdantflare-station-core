@@ -251,9 +251,9 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 		}
 		return deny(code)
 	}
-	var org, orgName string
+	var org, orgName, role string
 	var policy int64
-	err = tx.QueryRow(ctx, `SELECT o.organization_id::text,o.name,o.policy_version FROM station.memberships m JOIN station.organizations o USING(organization_id) WHERE m.user_id=$1 AND m.active AND m.role='admin' AND o.status='active' AND ($2='' OR o.organization_id::text=$2) ORDER BY o.created_at,o.organization_id LIMIT 1 FOR SHARE OF m,o`, user, in.OrganizationID).Scan(&org, &orgName, &policy)
+	err = tx.QueryRow(ctx, `SELECT o.organization_id::text,o.name,o.policy_version,m.role FROM station.memberships m JOIN station.organizations o USING(organization_id) WHERE m.user_id=$1 AND m.active AND m.role IN ('admin','member') AND o.status='active' AND ($2='' OR o.organization_id::text=$2) ORDER BY (m.role='admin') DESC,o.created_at,o.organization_id LIMIT 1 FOR SHARE OF m,o`, user, in.OrganizationID).Scan(&org, &orgName, &policy, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return deny(Denied)
 	}
@@ -266,6 +266,10 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 	out, err = s.session(ctx, tx, requestID, user, strings.ToLower(in.Username), org, orgName, version, policy)
 	if err != nil {
 		return out, err
+	}
+	if role == "member" {
+		out.Roles = []string{"member"}
+		out.Scopes = []string{"identity:read"}
 	}
 	if err = audit(ctx, tx, requestID, "identity.login", "succeeded", &user, &org, &out.SessionID); err != nil {
 		return out, err
@@ -320,7 +324,10 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 	if !c.ExpiresAt.After(now) {
 		return deny(Unauthenticated)
 	}
-	if userStatus != "active" || orgStatus != "active" || !active || role != "admin" {
+	memberAction := action == "business_me" || action == "refresh" || action == "logout"
+	if userStatus != "active" || orgStatus != "active" || !active ||
+		(role != "admin" && !(role == "member" && memberAction)) ||
+		(kind == "self_mcp" && action != "business_me") {
 		return deny(Denied)
 	}
 	if lockedUntil != nil && lockedUntil.After(now) {
@@ -328,8 +335,11 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 	}
 	c.IssuedAt = c.IssuedAt.UTC()
 	c.ExpiresAt = c.ExpiresAt.UTC()
-	c.Roles = []string{"admin"}
-	c.Scopes = append([]string(nil), adminScopes...)
+	c.Roles = []string{role}
+	c.Scopes = []string{"identity:read"}
+	if role == "admin" && kind != "self_mcp" {
+		c.Scopes = append([]string(nil), adminScopes...)
+	}
 	out.IdentityContext = c
 	switch action {
 	case "refresh":
@@ -360,6 +370,13 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 }
 func (s *Service) Me(ctx context.Context, requestID, token string) (IdentityContext, error) {
 	v, e := s.withSession(ctx, requestID, token, "me")
+	return v.IdentityContext, e
+}
+
+// BusinessMe resolves a real native member or business MCP credential without
+// changing the administrator-only Me contract used by legacy management APIs.
+func (s *Service) BusinessMe(ctx context.Context, requestID, token string) (IdentityContext, error) {
+	v, e := s.withSession(ctx, requestID, token, "business_me")
 	return v.IdentityContext, e
 }
 func (s *Service) Refresh(ctx context.Context, requestID, token string) (Session, error) {
