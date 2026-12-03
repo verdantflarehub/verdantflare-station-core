@@ -20,7 +20,7 @@ import (
 var files embed.FS
 
 const ContractsMajor = 1
-const Version = 32
+const Version = 33
 
 type migration struct {
 	version             int

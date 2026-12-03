@@ -31,7 +31,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
 
-const Version = "0.3.67"
+const Version = "0.3.68"
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 
@@ -282,6 +282,15 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		"/app-commands":                                    "POST", "/healthz": "GET", "/readyz": "GET", "/identity/bootstrap": "POST", "/identity/login": "POST", "/identity/refresh": "POST", "/identity/logout": "POST", "/identity/me": "GET", "/identity/scopes": "GET", "/station/health": "GET",
 		"/api/v1/resources/gpu": "GET", "/api/v1/resources/node": "GET", "/api/v1/resources/summary": "GET", "/api/v1/resources/workloads": "GET", "/api/v1/resources/workspaces": "GET", "/api/v1/resources/workspaces/release": "POST", "/api/v1/resources/models": "GET",
 		"/api/v1/resources/gpu-scheduler": "GET", "/api/v1/resources/gpu-residency/evict": "POST", "/api/v1/resources/gpu-residency/force-drain": "POST"}
+	if _, action, ok := localMemberRoute(r.URL.Path); ok {
+		routes[r.URL.Path] = "POST"
+		if action == "" {
+			routes[r.URL.Path] = "GET, POST"
+		}
+	}
+	if r.URL.Path == memberActivationPath {
+		routes[r.URL.Path] = "POST"
+	}
 	evictPrefix, evictSHA, isModelEvict := matchModelEvictPath(r.URL.Path)
 	if r.URL.Path == "/identity/business-me" {
 		routes[r.URL.Path] = "GET"
@@ -336,6 +345,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	if _, _, ok := localMemberRoute(route); ok || route == memberActivationPath {
+		s.localMembers(w, r.WithContext(ctx), requestID)
+		return
+	}
 	if route == "/identity/business-me" || route == selfMCPCredentialsPath || selfMCPRevokeID(route) != "" {
 		s.selfMCPCredentials(w, r.WithContext(ctx), requestID)
 		return
