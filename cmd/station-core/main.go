@@ -188,9 +188,13 @@ func run() int {
 					case <-ctx.Done():
 						return
 					case <-ticker.C:
-						rCtx, cancelRefresh := context.WithTimeout(ctx, 10*time.Second)
+						// A refresh reads the catalog plus fixed version records. Use
+						// the startup budget, rather than cutting the full read short.
+						rCtx, cancelRefresh := context.WithTimeout(ctx, 30*time.Second)
 						if err := appCatalog.RefreshMarket(rCtx); err == nil {
 							_ = appStates.SyncCatalog(rCtx, appCatalog.RegisteredAppIDs())
+						} else {
+							logger.Warn("market_catalog_refresh_failed", "reason", err.Error())
 						}
 						cancelRefresh()
 					}
