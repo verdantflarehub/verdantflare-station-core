@@ -78,9 +78,9 @@ func defaultWorkloadName(appID string) string {
 		return appID + "-server"
 	case "blender", "comfyui":
 		return appID + "-manager"
-	case "project", "world", "resources", "network":
+	case "project", "world", "resources", "network", "viewer":
 		return "app-" + appID
-	case "higgsfield", "fal", "google", "chatgpt", "grok":
+	case "higgsfield", "fal", "google", "chatgpt", "grok", "google-flow", "apimart":
 		return appID + "-channel"
 	default:
 		return appID

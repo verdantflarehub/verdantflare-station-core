@@ -13,14 +13,25 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/recoverybaseline"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"time"
 )
 
 var ErrAppCenterUnsupported = errors.New("ACTION_UNSUPPORTED")
 var appCenterAppName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var appCenterVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// A protected OCI upgrade may reconcile the exact installed version after an
+// out-of-band deployment. Admission still binds the published package and live
+// workload; Runtime independently rejects actual image downgrades and drift.
+func appCenterUpgradeVersionAllowed(target, installed string) bool {
+	return appCenterVersion.MatchString(target) && appCenterVersion.MatchString(installed) &&
+		(target == installed || appcenter.VersionNewer(target, installed))
+}
+
 var appCenterKubernetesName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 type AppCenterReleasePolicy struct {
@@ -109,7 +120,7 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 		}
 	} else if command.Action == "upgrade" {
 		if installed == nil || installed.StationID != actor.StationID || installed.OrganizationID != actor.OrganizationID || installed.AppID != command.AppID ||
-			!appcenter.VersionNewer(command.AppVersion, installed.AppVersion) || installed.State != "installed" {
+			!appCenterUpgradeVersionAllowed(command.AppVersion, installed.AppVersion) || installed.State != "installed" {
 			return zero, ErrAppCenterBinding
 		}
 		if s == nil || s.Catalog == nil {
@@ -159,14 +170,36 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				Source:         "market",
 				marketRelease:  true,
 			}
+			if command.Action == "upgrade" && installed != nil {
+				// Every new OCI upgrade requires the live-image floor, including
+				// forward upgrades whose installation record is already stale.
+				execution.SchemaVersion = 2
+			}
+			if command.Action == "upgrade" && installed != nil {
+				b, err := recoveryForInstallation(actor, installed, command.AppVersion, execution.TemplateDigest)
+				if err != nil {
+					return zero, ErrAppCenterRelease
+				}
+				if b != nil {
+					execution.SchemaVersion = 3
+					execution.RecoveryBaselineID, execution.RecoveryBaselineDigest = b.ID, b.Digest
+				}
+			}
 			execution.PolicyRevision = appcenter.Digest(struct {
 				Protocol          string
 				Policy            AppCenterReleasePolicy
 				Release, Template string
 			}{
 				"studio.appcenter.admission.v1", policy, catalogManifest, catalogPackage})
+			if execution.SchemaVersion == 3 {
+				execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.RecoveryBaselineID, execution.RecoveryBaselineDigest})
+			}
 			return execution, nil
 		}
+	}
+	// Recovery must never fall back to an unversioned/legacy release policy.
+	if command.Action == "upgrade" {
+		return zero, ErrAppCenterRelease
 	}
 	policies, err := s.policies(ctx)
 	if err != nil {
@@ -240,8 +273,8 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 	if s.Runtime == nil {
 		return zero, ErrAppCenterDispatch
 	}
-	observation, err := s.Runtime.InspectBound(ctx, &pb.AppCenterInspection{SchemaVersion: 1, UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
-		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest})
+	observation, err := s.Runtime.InspectBound(ctx, &pb.AppCenterInspection{SchemaVersion: uint32(execution.SchemaVersion), UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
+		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest, RecoveryBaselineId: execution.RecoveryBaselineID, RecoveryBaselineDigest: execution.RecoveryBaselineDigest})
 	if err != nil {
 		switch status.Code(err) {
 		case codes.Unimplemented:
@@ -254,7 +287,7 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 			return zero, appcenter.ErrUnavailable
 		}
 	}
-	if observation == nil || observation.SchemaVersion != 1 || len(observation.ProtoReflect().GetUnknown()) != 0 || observation.TemplateDigest != execution.TemplateDigest ||
+	if observation == nil || observation.SchemaVersion != uint32(execution.SchemaVersion) || len(observation.ProtoReflect().GetUnknown()) != 0 || observation.TemplateDigest != execution.TemplateDigest ||
 		len(observation.Namespace) > 63 || !appCenterKubernetesName.MatchString(observation.Namespace) || len(observation.WorkloadName) > 63 || !appCenterKubernetesName.MatchString(observation.WorkloadName) {
 		return zero, ErrAppCenterBinding
 	}
@@ -286,4 +319,24 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 	}
 	execution.WorkloadUID = observation.WorkloadUid
 	return AppCenterAdmissionResult{execution, observation}, nil
+}
+
+// Recovery evidence is controlled deployment configuration, never request input.
+func recoveryForInstallation(actor identity.IdentityContext, installed *Installation, version, digest string) (*recoverybaseline.Baseline, error) {
+	baselines, err := recoverybaseline.Load(os.Getenv(recoverybaseline.Env))
+	if err != nil {
+		return nil, err
+	}
+	var found *recoverybaseline.Baseline
+	for _, b := range baselines {
+		if b.StationID != actor.StationID || b.OrganizationID != actor.OrganizationID || b.AppID != installed.AppID || b.InstallationID != installed.InstallationID || b.TargetVersion != version || b.TargetPackageDigest != digest {
+			continue
+		}
+		if !b.Current(time.Now()) || found != nil {
+			return nil, ErrAppCenterBinding
+		}
+		copy := b
+		found = &copy
+	}
+	return found, nil
 }

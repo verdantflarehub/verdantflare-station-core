@@ -42,5 +42,5 @@ func appCenterDispatchInput(row *pb.AppRequest, prepared, execution, savedHash [
 		return nil, ErrAppCenterBinding
 	}
 	return &pb.AppCenterRequest{Command: row, Guard: &pb.AppCenterGuard{SchemaVersion: uint32(fixed.SchemaVersion),
-		ReleaseDigest: fixed.ReleaseDigest, TemplateDigest: fixed.TemplateDigest, PolicyRevision: fixed.PolicyRevision, WorkloadUid: fixed.WorkloadUID}}, nil
+		ReleaseDigest: fixed.ReleaseDigest, TemplateDigest: fixed.TemplateDigest, PolicyRevision: fixed.PolicyRevision, WorkloadUid: fixed.WorkloadUID, RecoveryBaselineId: fixed.RecoveryBaselineID, RecoveryBaselineDigest: fixed.RecoveryBaselineDigest}}, nil
 }

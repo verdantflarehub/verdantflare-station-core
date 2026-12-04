@@ -13,6 +13,17 @@ import (
 	"time"
 )
 
+// These are the existing Station workload names, independent of catalog or
+// image versions. A wrong local binding turns a real installation into an
+// absent/conflicting workload when a legacy-only app is added to Market.
+func TestMarketLegacyInstallationWorkloadBindings(t *testing.T) {
+	for app, workload := range map[string]string{"viewer": "app-viewer", "google-flow": "google-flow-channel", "apimart": "apimart-channel"} {
+		if got := defaultWorkloadName(app); got != workload {
+			t.Fatalf("%s must bind its existing workload %s, got %s", app, workload, got)
+		}
+	}
+}
+
 func TestLoadMarketCatalogAndVersionResolution(t *testing.T) {
 	var yamlHits atomic.Int32
 	var versionHits atomic.Int32

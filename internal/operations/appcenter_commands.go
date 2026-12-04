@@ -32,16 +32,18 @@ type AppCenterCommand struct {
 // This is server-verified execution input, never a client-supplied template or
 // endpoint. Runtime must consume it before this submitter is exposed publicly.
 type AppCenterExecution struct {
-	AppID          string `json:"appId"`
-	AppVersion     string `json:"appVersion"`
-	Action         string `json:"action"`
-	SchemaVersion  int    `json:"schemaVersion"`
-	ReleaseDigest  string `json:"releaseDigest"`
-	TemplateDigest string `json:"templateDigest"`
-	Source         string `json:"source,omitempty"`
-	PolicyRevision string `json:"policyRevision"`
-	WorkloadUID    string `json:"workloadUID"`
-	marketRelease  bool
+	AppID                  string `json:"appId"`
+	AppVersion             string `json:"appVersion"`
+	Action                 string `json:"action"`
+	SchemaVersion          int    `json:"schemaVersion"`
+	ReleaseDigest          string `json:"releaseDigest"`
+	TemplateDigest         string `json:"templateDigest"`
+	Source                 string `json:"source,omitempty"`
+	PolicyRevision         string `json:"policyRevision"`
+	WorkloadUID            string `json:"workloadUID"`
+	RecoveryBaselineID     string `json:"recoveryBaselineId,omitempty"`
+	RecoveryBaselineDigest string `json:"recoveryBaselineDigest,omitempty"`
+	marketRelease          bool
 }
 
 // The platform-owned reader resolves the exact version and action, checks live
@@ -106,7 +108,7 @@ func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identit
 	if in.Command.Action == "upgrade" {
 		if err != nil || in.Expected.InstallationID == nil || in.Expected.InstallationRevision == nil ||
 			i.InstallationID != *in.Expected.InstallationID || i.Revision != *in.Expected.InstallationRevision ||
-			i.AppVersion == in.Expected.AppVersion || i.OrganizationID != actor.OrganizationID || i.State != "installed" {
+			!appCenterUpgradeVersionAllowed(in.Expected.AppVersion, i.AppVersion) || i.OrganizationID != actor.OrganizationID || i.State != "installed" {
 			return nil, ErrAppCenterBinding
 		}
 		return &i, nil
@@ -121,8 +123,15 @@ func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identit
 
 func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecution) error {
 	if execution.AppID != in.Command.AppID || execution.AppVersion != in.Command.AppVersion || execution.Action != in.Command.Action ||
-		execution.SchemaVersion != 1 || !transitionDigest.MatchString(execution.ReleaseDigest) ||
+		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3) && in.Command.Action == "upgrade")) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
 		!transitionDigest.MatchString(execution.TemplateDigest) || !transitionDigest.MatchString(execution.PolicyRevision) || in.Expected.ReleaseDigest == nil {
+		return ErrAppCenterRelease
+	}
+	if execution.SchemaVersion == 3 {
+		if execution.RecoveryBaselineID == "" || !transitionDigest.MatchString(execution.RecoveryBaselineDigest) {
+			return ErrAppCenterRelease
+		}
+	} else if execution.RecoveryBaselineID != "" || execution.RecoveryBaselineDigest != "" {
 		return ErrAppCenterRelease
 	}
 	wantUID := ""
