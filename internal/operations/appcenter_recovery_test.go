@@ -69,6 +69,9 @@ func TestAppCenterSameVersionRecoveryRequiresPublishedOCIAndIdentity(t *testing.
 			if want && (!got.marketRelease || got.TemplateDigest != entry.Helm.PackageDigest || got.AppVersion != command.AppVersion) {
 				t.Fatal("recovery lost fixed OCI binding", got)
 			}
+			if scenario == "same" && got.SchemaVersion != 2 || scenario == "forward" && got.SchemaVersion != 1 {
+				t.Fatal("wrong Runtime protocol fence", got.SchemaVersion)
+			}
 		})
 	}
 }
@@ -86,7 +89,7 @@ func TestAppCenterSameVersionRecoveryDatabaseRevisionAndReplay(t *testing.T) {
 		if installed == nil || installed.InstallationID != i.InstallationID {
 			t.Fatal("repair lost installation identity")
 		}
-		return AppCenterExecution{SchemaVersion: 1, AppID: c.AppID, AppVersion: c.AppVersion, Action: "upgrade", ReleaseDigest: digest, TemplateDigest: digest, PolicyRevision: digest, WorkloadUID: uid}, nil
+		return AppCenterExecution{SchemaVersion: 2, AppID: c.AppID, AppVersion: c.AppVersion, Action: "upgrade", ReleaseDigest: digest, TemplateDigest: digest, PolicyRevision: digest, WorkloadUID: uid}, nil
 	}
 	stale := input
 	badRevision := i.Revision + 1
@@ -113,6 +116,16 @@ func TestAppCenterSameVersionRecoveryDatabaseRevisionAndReplay(t *testing.T) {
 	current, err := svc.GetInstallation(ctx, actor, i.InstallationID)
 	if err != nil || current.AppVersion != i.AppVersion || current.InstallationID != i.InstallationID {
 		t.Fatal("admission changed version or identity", current, err)
+	}
+	var raw []byte
+	var fixed AppCenterExecution
+	if err := svc.Pool.QueryRow(ctx, `SELECT execution FROM station.appcenter_operation_inputs WHERE operation_id=$1`, op.OperationID).Scan(&raw); err != nil || json.Unmarshal(raw, &fixed) != nil || fixed.SchemaVersion != 2 {
+		t.Fatal("durable recovery lost protocol fence", err)
+	}
+	stub := &protectedRuntimeStub{}
+	svc.AppCenterRuntime = stub
+	if found, err := svc.DispatchOne(ctx, nil); !found || err != nil || len(stub.calls) != 1 || stub.calls[0].Guard.SchemaVersion != 2 {
+		t.Fatal("recovery dispatch lost protocol fence", found, err)
 	}
 }
 

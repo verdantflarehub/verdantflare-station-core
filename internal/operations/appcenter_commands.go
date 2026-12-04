@@ -120,7 +120,7 @@ func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identit
 
 func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecution) error {
 	if execution.AppID != in.Command.AppID || execution.AppVersion != in.Command.AppVersion || execution.Action != in.Command.Action ||
-		execution.SchemaVersion != 1 || !transitionDigest.MatchString(execution.ReleaseDigest) ||
+		(execution.SchemaVersion != 1 && !(execution.SchemaVersion == 2 && in.Command.Action == "upgrade")) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
 		!transitionDigest.MatchString(execution.TemplateDigest) || !transitionDigest.MatchString(execution.PolicyRevision) || in.Expected.ReleaseDigest == nil {
 		return ErrAppCenterRelease
 	}

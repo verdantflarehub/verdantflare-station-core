@@ -167,6 +167,11 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				TemplateDigest: helm.PackageDigest,
 				marketRelease:  true,
 			}
+			if command.Action == "upgrade" && installed != nil && installed.AppVersion == command.AppVersion {
+				// Old Runtime must reject both admission and a durable operation
+				// after rollback, rather than execute without the live image floor.
+				execution.SchemaVersion = 2
+			}
 			execution.PolicyRevision = appcenter.Digest(struct {
 				Protocol          string
 				Policy            AppCenterReleasePolicy
@@ -252,7 +257,7 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 	if s.Runtime == nil {
 		return zero, ErrAppCenterDispatch
 	}
-	observation, err := s.Runtime.InspectBound(ctx, &pb.AppCenterInspection{SchemaVersion: 1, UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
+	observation, err := s.Runtime.InspectBound(ctx, &pb.AppCenterInspection{SchemaVersion: uint32(execution.SchemaVersion), UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
 		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest})
 	if err != nil {
 		switch status.Code(err) {
@@ -266,7 +271,7 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 			return zero, appcenter.ErrUnavailable
 		}
 	}
-	if observation == nil || observation.SchemaVersion != 1 || len(observation.ProtoReflect().GetUnknown()) != 0 || observation.TemplateDigest != execution.TemplateDigest ||
+	if observation == nil || observation.SchemaVersion != uint32(execution.SchemaVersion) || len(observation.ProtoReflect().GetUnknown()) != 0 || observation.TemplateDigest != execution.TemplateDigest ||
 		len(observation.Namespace) > 63 || !appCenterKubernetesName.MatchString(observation.Namespace) || len(observation.WorkloadName) > 63 || !appCenterKubernetesName.MatchString(observation.WorkloadName) {
 		return zero, ErrAppCenterBinding
 	}
