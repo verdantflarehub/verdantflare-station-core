@@ -412,7 +412,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	case "/readyz":
 		readyCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		if migrations.Check(readyCtx, s.Identity.Pool, s.Identity.StationID) != nil {
+		if migrations.CheckServing(readyCtx, s.Identity.Pool, s.Identity.StationID) != nil {
 			reply(w, 503, Probe{"NotReady", Version, migrations.ContractsMajor, migrations.Version, requestID})
 			return
 		}
@@ -640,7 +640,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	if route == "/station/health" {
 		core := "Ready"
 		status := "Degraded"
-		if migrations.Check(ctx, s.Identity.Pool, s.Identity.StationID) != nil {
+		if migrations.CheckServing(ctx, s.Identity.Pool, s.Identity.StationID) != nil {
 			core = "NotReady"
 			status = "Unavailable"
 		}

@@ -167,7 +167,7 @@ func OpenDesktopIdentityRuntime(ctx context.Context, pool *pgxpool.Pool, station
 	}()
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if migrations.Check(checkCtx, pool, station) != nil {
+	if migrations.CheckServing(checkCtx, pool, station) != nil {
 		return nil, serviceidentity.ErrUnavailable
 	}
 	registry, err := serviceidentity.New(pool, station, "core")

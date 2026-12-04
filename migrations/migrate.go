@@ -22,6 +22,10 @@ var files embed.FS
 const ContractsMajor = 1
 const Version = 34
 
+// Keep serving strict unless a bridge release has been verified on both
+// its embedded schema and the immediately preceding schema.
+const servingSchemaFloor = Version
+
 type migration struct {
 	version             int
 	name, sql, checksum string
@@ -86,11 +90,18 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, stationID string) error {
 	if err != nil {
 		return err
 	}
+	return apply(ctx, pool, stationID, all)
+}
+
+func apply(ctx context.Context, pool *pgxpool.Pool, stationID string, all []migration) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout = '2s'"); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(2026091501)"); err != nil {
 		return err
 	}
@@ -119,9 +130,26 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, stationID string) error {
 	return tx.Commit(ctx)
 }
 func Check(ctx context.Context, pool *pgxpool.Pool, stationID string) error {
+	return checkEmbedded(ctx, pool, stationID, Version)
+}
+
+// CheckServing validates the known schema prefix for online serving. A bridge
+// never accepts an unrecognized migration or starts applying DDL itself.
+func CheckServing(ctx context.Context, pool *pgxpool.Pool, stationID string) error {
+	return checkEmbedded(ctx, pool, stationID, servingSchemaFloor)
+}
+
+func checkEmbedded(ctx context.Context, pool *pgxpool.Pool, stationID string, minimum int) error {
 	all, err := load()
 	if err != nil {
 		return err
+	}
+	return check(ctx, pool, stationID, all, minimum)
+}
+
+func check(ctx context.Context, pool *pgxpool.Pool, stationID string, all []migration, minimum int) error {
+	if minimum < len(all)-1 || minimum > len(all) {
+		return errors.New("invalid serving schema floor")
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -132,7 +160,7 @@ func Check(ctx context.Context, pool *pgxpool.Pool, stationID string) error {
 	if err != nil {
 		return err
 	}
-	if n != len(all) {
+	if n < minimum {
 		return errors.New("pending migrations")
 	}
 	if err = checkStation(ctx, tx, stationID); err != nil {

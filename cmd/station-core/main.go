@@ -85,7 +85,11 @@ func run() int {
 		logger.Info("migration_complete", "version", migrations.Version, "contracts_major", migrations.ContractsMajor)
 		return 0
 	}
-	if err = migrations.Check(checkCtx, pool, c.StationID); err != nil {
+	checkSchema := migrations.Check
+	if mode == "serve" {
+		checkSchema = migrations.CheckServing
+	}
+	if err = checkSchema(checkCtx, pool, c.StationID); err != nil {
 		logger.Error("database_not_ready", "required_migration", migrations.Version)
 		return 1
 	}
