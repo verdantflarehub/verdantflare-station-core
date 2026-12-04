@@ -21,6 +21,15 @@ import (
 var ErrAppCenterUnsupported = errors.New("ACTION_UNSUPPORTED")
 var appCenterAppName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var appCenterVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// A protected OCI upgrade may reconcile the exact installed version after an
+// out-of-band deployment. Admission still binds the published package and live
+// workload; Runtime independently rejects actual image downgrades and drift.
+func appCenterUpgradeVersionAllowed(target, installed string) bool {
+	return appCenterVersion.MatchString(target) && appCenterVersion.MatchString(installed) &&
+		(target == installed || appcenter.VersionNewer(target, installed))
+}
+
 var appCenterKubernetesName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 type AppCenterReleasePolicy struct {
@@ -109,7 +118,7 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 		}
 	} else if command.Action == "upgrade" {
 		if installed == nil || installed.StationID != actor.StationID || installed.OrganizationID != actor.OrganizationID || installed.AppID != command.AppID ||
-			!appcenter.VersionNewer(command.AppVersion, installed.AppVersion) || installed.State != "installed" {
+			!appCenterUpgradeVersionAllowed(command.AppVersion, installed.AppVersion) || installed.State != "installed" {
 			return zero, ErrAppCenterBinding
 		}
 		if s == nil || s.Catalog == nil {
@@ -166,6 +175,10 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				"studio.appcenter.admission.v1", policy, catalogManifest, catalogPackage})
 			return execution, nil
 		}
+	}
+	// Recovery must never fall back to an unversioned/legacy release policy.
+	if command.Action == "upgrade" {
+		return zero, ErrAppCenterRelease
 	}
 	policies, err := s.policies(ctx)
 	if err != nil {
