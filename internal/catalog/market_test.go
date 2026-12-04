@@ -3,12 +3,14 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestLoadMarketCatalogAndVersionResolution(t *testing.T) {
@@ -214,5 +216,70 @@ func TestTryonCatalogPositionMatchesManagedInstallation(t *testing.T) {
 	entry := Entry{AppID: "tryon", Namespace: "verdantflare-app", WorkloadName: defaultWorkloadName("tryon")}
 	if entry.Namespace+"/"+entry.WorkloadName != "verdantflare-app/tryon-mcp-server" {
 		t.Fatal("catalog position must match the Tryon Chart and Runtime installation binding")
+	}
+}
+
+func TestRefreshMarketFetchesVersionsConcurrently(t *testing.T) {
+	const totalApps = 12
+	manifestDigest := "sha256:" + strings.Repeat("a", 64)
+	packageDigest := "sha256:" + strings.Repeat("b", 64)
+
+	var yamlBody strings.Builder
+	yamlBody.WriteString("schemaVersion: 2\nitems:\n")
+	for i := range totalApps {
+		fmt.Fprintf(&yamlBody, `  - appId: app-%02d
+    displayName: App %02d
+    sortOrder: %d
+    groupId: system
+    brand: vf
+    version: 1.0.0
+    models: []
+    capabilities: []
+    images:
+      - component: app
+        image: registry.verdantflare.ai/verdantflare/app-%02d:v1.0.0
+`, i, i, i, i)
+	}
+	appsYAML := yamlBody.String()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/control/station/v2/apps.yaml" {
+			w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+			_, _ = w.Write([]byte(appsYAML))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/control/station/v2/apps/") {
+			time.Sleep(120 * time.Millisecond)
+			appID := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/control/station/v2/apps/"), "/")[0]
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"appId":   appID,
+				"version": "1.0.0",
+				"chart": map[string]any{
+					"ociRef":           "oci://registry.verdantflare.ai/charts/" + appID,
+					"name":             appID,
+					"version":          "1.0.0",
+					"manifestDigest":   manifestDigest,
+					"packageDigest":    packageDigest,
+					"packageSizeBytes": 1024,
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	// Serial fetching of 12 apps at 120ms each would take >= 1.44s and exceed 800ms.
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	svc, err := LoadMarket(ctx, MarketConfig{
+		BaseURL:    server.URL,
+		HTTPClient: server.Client(),
+	}, nil)
+	if err != nil {
+		t.Fatalf("LoadMarket concurrent fetch failed: %v", err)
+	}
+	if len(svc.Entries()) != totalApps {
+		t.Fatalf("expected %d entries, got %d", totalApps, len(svc.Entries()))
 	}
 }

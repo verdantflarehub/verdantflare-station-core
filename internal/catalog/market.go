@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"sigs.k8s.io/yaml"
@@ -178,7 +179,26 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 		return errors.New("invalid market apps.yaml schema or item count")
 	}
 
-	entries := make([]Entry, 0, len(rawItems))
+	type pendingItem struct {
+		appID          string
+		displayName    string
+		groupID        string
+		brand          string
+		sortOrder      int
+		iconRef        string
+		description    string
+		ns             string
+		workloadName   string
+		models         []string
+		capabilities   []string
+		images         []Image
+		ver            string
+		disabledReason string
+		needsFetch     bool
+	}
+
+	pending := make([]pendingItem, 0, len(rawItems))
+	fetchIndices := make([]int, 0, len(rawItems))
 	ids := map[string]bool{}
 	targets := map[string]bool{}
 	for idx, item := range rawItems {
@@ -218,33 +238,13 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 		}
 		ver := strings.TrimSpace(item.Version)
 		disabledReason := strings.TrimSpace(item.DisabledReason)
-		var helmMeta *Helm
+		needsFetch := false
 		if ver != "" && disabledReason == "" {
 			if !version.MatchString(ver) {
 				return fmt.Errorf("invalid version %q for %s", ver, appID)
 			}
-			appVer, vErr := s.fetchMarketVersion(ctx, appID, ver)
-			if vErr != nil {
-				return fmt.Errorf("fetch market version %s@%s: %w", appID, ver, vErr)
-			}
-			if appVer.Chart != nil && appVer.Chart.OCIRef != "" && appVer.Chart.Version != "" &&
-				digestPattern.MatchString(appVer.Chart.ManifestDigest) && digestPattern.MatchString(appVer.Chart.PackageDigest) {
-				chartName := appVer.Chart.Name
-				if chartName == "" {
-					chartName = appID
-				}
-				helmMeta = &Helm{
-					OCIRef:           appVer.Chart.OCIRef,
-					ChartName:        chartName,
-					ChartVersion:     appVer.Chart.Version,
-					ManifestDigest:   appVer.Chart.ManifestDigest,
-					PackageDigest:    appVer.Chart.PackageDigest,
-					PackageSizeBytes: appVer.Chart.PackageSizeBytes,
-					TargetNamespace:  ns,
-					ReleaseName:      appID,
-					ValuesSource:     defaultValuesSource(appID),
-				}
-			}
+			needsFetch = true
+			fetchIndices = append(fetchIndices, len(pending))
 		} else {
 			if ver != "" && !version.MatchString(ver) {
 				ver = ""
@@ -260,31 +260,120 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 				disabledReason = "尚未发布可安装的 Chart OCI 版本"
 			}
 		}
-		entry := Entry{
-			AppID:          appID,
-			DisplayName:    strings.TrimSpace(item.DisplayName),
-			GroupID:        groupID,
-			Brand:          brand,
-			SortOrder:      sortOrder,
-			IconRef:        strings.TrimSpace(item.IconRef),
-			Description:    strings.TrimSpace(item.Description),
-			Capabilities:   capabilities,
-			DisabledReason: disabledReason,
-			Helm:           helmMeta,
-			Models:         models,
-			Source:         defaultValuesSource(appID),
-			Namespace:      ns,
-			WorkloadName:   workloadName,
-			Version:        ver,
-			Images:         images,
-		}
-		if entry.DisplayName == "" {
-			entry.DisplayName = appID
-		}
 		ids[appID] = true
 		targets[target] = true
+		pending = append(pending, pendingItem{
+			appID:          appID,
+			displayName:    strings.TrimSpace(item.DisplayName),
+			groupID:        groupID,
+			brand:          brand,
+			sortOrder:      sortOrder,
+			iconRef:        strings.TrimSpace(item.IconRef),
+			description:    strings.TrimSpace(item.Description),
+			ns:             ns,
+			workloadName:   workloadName,
+			models:         models,
+			capabilities:   capabilities,
+			images:         images,
+			ver:            ver,
+			disabledReason: disabledReason,
+			needsFetch:     needsFetch,
+		})
+	}
+
+	versions := make([]marketAppVersion, len(pending))
+	if len(fetchIndices) > 0 {
+		fetchCtx, cancelFetch := context.WithCancel(ctx)
+		defer cancelFetch()
+		workers := 8
+		if len(fetchIndices) < workers {
+			workers = len(fetchIndices)
+		}
+		jobs := make(chan int, len(fetchIndices))
+		for _, idx := range fetchIndices {
+			jobs <- idx
+		}
+		close(jobs)
+
+		var (
+			wg       sync.WaitGroup
+			errOnce  sync.Once
+			firstErr error
+		)
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if fetchCtx.Err() != nil {
+						return
+					}
+					item := pending[idx]
+					appVer, vErr := s.fetchMarketVersion(fetchCtx, item.appID, item.ver)
+					if vErr != nil {
+						errOnce.Do(func() {
+							firstErr = fmt.Errorf("fetch market version %s@%s: %w", item.appID, item.ver, vErr)
+							cancelFetch()
+						})
+						return
+					}
+					versions[idx] = appVer
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
+		}
+	}
+
+	entries := make([]Entry, 0, len(pending))
+	for idx, item := range pending {
+		var helmMeta *Helm
+		if item.needsFetch {
+			appVer := versions[idx]
+			if appVer.Chart != nil && appVer.Chart.OCIRef != "" && appVer.Chart.Version != "" &&
+				digestPattern.MatchString(appVer.Chart.ManifestDigest) && digestPattern.MatchString(appVer.Chart.PackageDigest) {
+				chartName := appVer.Chart.Name
+				if chartName == "" {
+					chartName = item.appID
+				}
+				helmMeta = &Helm{
+					OCIRef:           appVer.Chart.OCIRef,
+					ChartName:        chartName,
+					ChartVersion:     appVer.Chart.Version,
+					ManifestDigest:   appVer.Chart.ManifestDigest,
+					PackageDigest:    appVer.Chart.PackageDigest,
+					PackageSizeBytes: appVer.Chart.PackageSizeBytes,
+					TargetNamespace:  item.ns,
+					ReleaseName:      item.appID,
+					ValuesSource:     defaultValuesSource(item.appID),
+				}
+			}
+		}
+		entry := Entry{
+			AppID:          item.appID,
+			DisplayName:    item.displayName,
+			GroupID:        item.groupID,
+			Brand:          item.brand,
+			SortOrder:      item.sortOrder,
+			IconRef:        item.iconRef,
+			Description:    item.description,
+			Capabilities:   item.capabilities,
+			DisabledReason: item.disabledReason,
+			Helm:           helmMeta,
+			Models:         item.models,
+			Source:         defaultValuesSource(item.appID),
+			Namespace:      item.ns,
+			WorkloadName:   item.workloadName,
+			Version:        item.ver,
+			Images:         item.images,
+		}
+		if entry.DisplayName == "" {
+			entry.DisplayName = item.appID
+		}
 		// A release that has not passed verification is not a Station catalog entry.
-		if helmMeta == nil || disabledReason != "" {
+		if helmMeta == nil || item.disabledReason != "" {
 			continue
 		}
 		entries = append(entries, entry)

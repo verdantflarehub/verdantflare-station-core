@@ -138,7 +138,7 @@ func run() int {
 	marketBaseURL := os.Getenv("STATION_MARKET_BASE_URL")
 	catalogPath := os.Getenv("STATION_CATALOG_FILE")
 	if marketBaseURL != "" {
-		loadCtx, stopLoad := context.WithTimeout(ctx, 15*time.Second)
+		loadCtx, stopLoad := context.WithTimeout(ctx, 30*time.Second)
 		var e error
 		appCatalog, e = catalog.LoadMarket(loadCtx, catalog.MarketConfig{
 			BaseURL:      marketBaseURL,
