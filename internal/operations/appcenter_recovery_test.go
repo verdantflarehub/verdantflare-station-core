@@ -69,7 +69,7 @@ func TestAppCenterSameVersionRecoveryRequiresPublishedOCIAndIdentity(t *testing.
 			if want && (!got.marketRelease || got.TemplateDigest != entry.Helm.PackageDigest || got.AppVersion != command.AppVersion) {
 				t.Fatal("recovery lost fixed OCI binding", got)
 			}
-			if scenario == "same" && got.SchemaVersion != 2 || scenario == "forward" && got.SchemaVersion != 1 {
+			if want && got.SchemaVersion != 2 {
 				t.Fatal("wrong Runtime protocol fence", got.SchemaVersion)
 			}
 		})
@@ -77,6 +77,12 @@ func TestAppCenterSameVersionRecoveryRequiresPublishedOCIAndIdentity(t *testing.
 }
 
 func TestAppCenterSameVersionRecoveryDatabaseRevisionAndReplay(t *testing.T) {
+	testAppCenterRecoveryDatabase(t, 2)
+}
+func TestAppCenterBaselineRecoveryDatabaseRevisionAndReplay(t *testing.T) {
+	testAppCenterRecoveryDatabase(t, 3)
+}
+func testAppCenterRecoveryDatabase(t *testing.T, protocol int) {
 	svc, actor, transition, _ := transitionDatabase(t)
 	ctx := context.Background()
 	i, err := svc.GetInstallation(ctx, actor, transition.InstallationID)
@@ -89,7 +95,12 @@ func TestAppCenterSameVersionRecoveryDatabaseRevisionAndReplay(t *testing.T) {
 		if installed == nil || installed.InstallationID != i.InstallationID {
 			t.Fatal("repair lost installation identity")
 		}
-		return AppCenterExecution{SchemaVersion: 2, AppID: c.AppID, AppVersion: c.AppVersion, Action: "upgrade", ReleaseDigest: digest, TemplateDigest: digest, PolicyRevision: digest, WorkloadUID: uid}, nil
+		fixed := AppCenterExecution{SchemaVersion: protocol, AppID: c.AppID, AppVersion: c.AppVersion, Action: "upgrade", ReleaseDigest: digest, TemplateDigest: digest, PolicyRevision: digest, WorkloadUID: uid}
+		if protocol == 3 {
+			fixed.RecoveryBaselineID = "repair-app"
+			fixed.RecoveryBaselineDigest = digest
+		}
+		return fixed, nil
 	}
 	stale := input
 	badRevision := i.Revision + 1
@@ -119,13 +130,16 @@ func TestAppCenterSameVersionRecoveryDatabaseRevisionAndReplay(t *testing.T) {
 	}
 	var raw []byte
 	var fixed AppCenterExecution
-	if err := svc.Pool.QueryRow(ctx, `SELECT execution FROM station.appcenter_operation_inputs WHERE operation_id=$1`, op.OperationID).Scan(&raw); err != nil || json.Unmarshal(raw, &fixed) != nil || fixed.SchemaVersion != 2 {
+	if err := svc.Pool.QueryRow(ctx, `SELECT execution FROM station.appcenter_operation_inputs WHERE operation_id=$1`, op.OperationID).Scan(&raw); err != nil || json.Unmarshal(raw, &fixed) != nil || fixed.SchemaVersion != protocol {
 		t.Fatal("durable recovery lost protocol fence", err)
 	}
 	stub := &protectedRuntimeStub{}
 	svc.AppCenterRuntime = stub
-	if found, err := svc.DispatchOne(ctx, nil); !found || err != nil || len(stub.calls) != 1 || stub.calls[0].Guard.SchemaVersion != 2 {
+	if found, err := svc.DispatchOne(ctx, nil); !found || err != nil || len(stub.calls) != 1 || stub.calls[0].Guard.SchemaVersion != uint32(protocol) {
 		t.Fatal("recovery dispatch lost protocol fence", found, err)
+	}
+	if protocol == 3 && (fixed.RecoveryBaselineID != "repair-app" || fixed.RecoveryBaselineDigest != digest || stub.calls[0].Guard.RecoveryBaselineId != fixed.RecoveryBaselineID || stub.calls[0].Guard.RecoveryBaselineDigest != digest) {
+		t.Fatal("recovery snapshot lost during durable dispatch")
 	}
 }
 

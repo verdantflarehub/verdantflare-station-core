@@ -93,7 +93,12 @@ func (s *AppCenterAdmissionSource) projectCandidate(ctx context.Context, actor i
 				}
 				expectedHash := strings.TrimPrefix(execution.TemplateDigest, "sha256:")
 				hashOK := templateHash == expectedHash || (fact.Catalog != nil && fact.Catalog.Helm != nil && len(templateHash) == 64)
-				if fact.Service.WorkloadUID == nil || fact.Catalog == nil || fact.Catalog.Deployment.UID != *fact.Service.WorkloadUID || !hashOK {
+				recoveryOK := false
+				if kind == "upgrade" && execution.SchemaVersion == 3 && installation != nil && fact.Service.WorkloadUID != nil {
+					baseline, lookupErr := recoveryForInstallation(actor, installation, targetVersion, execution.TemplateDigest)
+					recoveryOK = lookupErr == nil && baseline != nil && baseline.Digest == execution.RecoveryBaselineDigest && baseline.WorkloadUID == *fact.Service.WorkloadUID
+				}
+				if !recoveryOK && (fact.Service.WorkloadUID == nil || fact.Catalog == nil || fact.Catalog.Deployment.UID != *fact.Service.WorkloadUID || !hashOK) {
 					reason = "APPCENTER_BINDING_CHANGED"
 				} else {
 					execution.WorkloadUID = *fact.Service.WorkloadUID

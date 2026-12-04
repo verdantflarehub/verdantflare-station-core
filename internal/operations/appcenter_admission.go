@@ -13,9 +13,11 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/recoverybaseline"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"time"
 )
 
 var ErrAppCenterUnsupported = errors.New("ACTION_UNSUPPORTED")
@@ -167,10 +169,20 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				TemplateDigest: helm.PackageDigest,
 				marketRelease:  true,
 			}
-			if command.Action == "upgrade" && installed != nil && installed.AppVersion == command.AppVersion {
-				// Old Runtime must reject both admission and a durable operation
-				// after rollback, rather than execute without the live image floor.
+			if command.Action == "upgrade" && installed != nil {
+				// Every new OCI upgrade requires the live-image floor, including
+				// forward upgrades whose installation record is already stale.
 				execution.SchemaVersion = 2
+			}
+			if command.Action == "upgrade" && installed != nil {
+				b, err := recoveryForInstallation(actor, installed, command.AppVersion, execution.TemplateDigest)
+				if err != nil {
+					return zero, ErrAppCenterRelease
+				}
+				if b != nil {
+					execution.SchemaVersion = 3
+					execution.RecoveryBaselineID, execution.RecoveryBaselineDigest = b.ID, b.Digest
+				}
 			}
 			execution.PolicyRevision = appcenter.Digest(struct {
 				Protocol          string
@@ -178,6 +190,9 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				Release, Template string
 			}{
 				"studio.appcenter.admission.v1", policy, catalogManifest, catalogPackage})
+			if execution.SchemaVersion == 3 {
+				execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.RecoveryBaselineID, execution.RecoveryBaselineDigest})
+			}
 			return execution, nil
 		}
 	}
@@ -258,7 +273,7 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 		return zero, ErrAppCenterDispatch
 	}
 	observation, err := s.Runtime.InspectBound(ctx, &pb.AppCenterInspection{SchemaVersion: uint32(execution.SchemaVersion), UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
-		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest})
+		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest, RecoveryBaselineId: execution.RecoveryBaselineID, RecoveryBaselineDigest: execution.RecoveryBaselineDigest})
 	if err != nil {
 		switch status.Code(err) {
 		case codes.Unimplemented:
@@ -303,4 +318,24 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 	}
 	execution.WorkloadUID = observation.WorkloadUid
 	return AppCenterAdmissionResult{execution, observation}, nil
+}
+
+// Recovery evidence is controlled deployment configuration, never request input.
+func recoveryForInstallation(actor identity.IdentityContext, installed *Installation, version, digest string) (*recoverybaseline.Baseline, error) {
+	baselines, err := recoverybaseline.Load(os.Getenv(recoverybaseline.Env))
+	if err != nil {
+		return nil, err
+	}
+	var found *recoverybaseline.Baseline
+	for _, b := range baselines {
+		if b.StationID != actor.StationID || b.OrganizationID != actor.OrganizationID || b.AppID != installed.AppID || b.InstallationID != installed.InstallationID || b.TargetVersion != version || b.TargetPackageDigest != digest {
+			continue
+		}
+		if !b.Current(time.Now()) || found != nil {
+			return nil, ErrAppCenterBinding
+		}
+		copy := b
+		found = &copy
+	}
+	return found, nil
 }
