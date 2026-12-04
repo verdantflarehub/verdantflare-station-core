@@ -44,6 +44,8 @@ func (s *Server) serveAppCenterCommand(w http.ResponseWriter, r *http.Request, c
 			reply(w, 409, ErrorResponse{"RELEASE_UNVERIFIED", "Trusted release unavailable", requestID})
 		case errors.Is(err, operations.ErrAppCenterUnsupported):
 			reply(w, 409, ErrorResponse{"ACTION_UNSUPPORTED", "Command is not enabled", requestID})
+		case errors.Is(err, operations.ErrAppCenterDependencyUnsatisfied):
+			reply(w, 409, ErrorResponse{"DEPENDENCY_UNSATISFIED", "Required app dependency is not installed or out of version range", requestID})
 		case errors.Is(err, operations.ErrAppCenterDispatch):
 			reply(w, 503, ErrorResponse{"APPCENTER_EXECUTION_BINDING_UNSUPPORTED", "Protected runtime unavailable", requestID})
 		case errors.Is(err, appcenter.ErrUnavailable):

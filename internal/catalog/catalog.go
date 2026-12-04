@@ -87,6 +87,9 @@ type Service struct {
 	// versionMiss remembers failed market lookups until the stored time so
 	// AppCenter facts do not repeat cross-region requests on every read.
 	versionMiss map[string]time.Time
+	studioCache map[string]StudioResolution
+	studioMiss  map[string]time.Time
+	now         func() time.Time
 }
 
 func (s *Service) setEntries(entries []Entry) {

@@ -156,6 +156,7 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				Action:         command.Action,
 				ReleaseDigest:  helm.ManifestDigest,
 				TemplateDigest: helm.PackageDigest,
+				Source:         "market",
 				marketRelease:  true,
 			}
 			execution.PolicyRevision = appcenter.Digest(struct {

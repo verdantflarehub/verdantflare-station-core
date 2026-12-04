@@ -120,6 +120,42 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 	if err != nil {
 		return empty, appcenter.ErrUnavailable
 	}
+	marketPackageDigests := map[string]string{}
+	if len(installations) > 0 {
+		bindRows, bindErr := tx.Query(ctx, `SELECT DISTINCT ON (i.installation_id)
+ i.installation_id::text, o.app_id, o.app_version, inp.execution
+ FROM station.app_installations i
+ JOIN station.app_operations o
+   ON o.station_id = i.station_id
+  AND o.organization_id = i.organization_id
+  AND o.app_id = i.app_id
+  AND o.app_version = i.app_version
+  AND o.action IN ('install', 'upgrade')
+  AND o.status = 'succeeded'
+ JOIN station.appcenter_operation_inputs inp
+   ON inp.operation_id = o.operation_id
+ WHERE i.station_id=$1 AND i.organization_id=$2 AND i.state='installed'
+ ORDER BY i.installation_id, o.updated_at DESC, o.operation_id DESC`, s.StationID, user.OrganizationID)
+		if bindErr != nil {
+			return empty, appcenter.ErrUnavailable
+		}
+		for bindRows.Next() {
+			var instID, appID, appVer string
+			var rawExec []byte
+			if scanErr := bindRows.Scan(&instID, &appID, &appVer, &rawExec); scanErr != nil {
+				bindRows.Close()
+				return empty, appcenter.ErrUnavailable
+			}
+			if pkgDigest, ok := extractMarketPackageDigest(appID, appVer, rawExec); ok {
+				marketPackageDigests[instID] = pkgDigest
+			}
+		}
+		if err = bindRows.Err(); err != nil {
+			bindRows.Close()
+			return empty, appcenter.ErrUnavailable
+		}
+		bindRows.Close()
+	}
 	services := map[string]appcenter.Service{}
 	for id, v := range views {
 		service := appcenter.Service{Quality: v.Runtime.Quality, State: v.Runtime.State, ReasonCode: appcenter.Text(v.Runtime.ReasonCode), ObservedAt: v.Runtime.ObservedAt}
@@ -137,5 +173,6 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 		return empty, err
 	}
 	s.AppCenterAdmissionSource.project(ctx, user, &facts, foreign)
+	EnrichFactsStudio(ctx, s.Catalog, &facts, marketPackageDigests)
 	return facts, nil
 }

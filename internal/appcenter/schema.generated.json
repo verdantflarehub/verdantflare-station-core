@@ -1269,6 +1269,78 @@
               "candidates"
             ],
             "additionalProperties": false
+          },
+          "studioSource": {
+            "enum": [
+              "market",
+              "static"
+            ]
+          },
+          "studioReasonCode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "studio": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "schemaVersion": {
+                    "const": 1
+                  },
+                  "dashboard": {
+                    "type": "object"
+                  },
+                  "dashboardDeclaration": {},
+                  "navigation": {
+                    "type": "object"
+                  },
+                  "mcp": {
+                    "type": "object",
+                    "properties": {
+                      "service": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 63
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "maxItems": 256
+                      }
+                    },
+                    "required": [
+                      "service",
+                      "tools"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "schemaVersion",
+                  "digest"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
