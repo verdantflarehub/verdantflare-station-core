@@ -39,6 +39,7 @@ type AppCenterExecution struct {
 	SchemaVersion          int    `json:"schemaVersion"`
 	ReleaseDigest          string `json:"releaseDigest"`
 	TemplateDigest         string `json:"templateDigest"`
+	Source                 string `json:"source,omitempty"`
 	PolicyRevision         string `json:"policyRevision"`
 	WorkloadUID            string `json:"workloadUID"`
 	RecoveryBaselineID     string `json:"recoveryBaselineId,omitempty"`

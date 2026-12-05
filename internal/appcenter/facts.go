@@ -83,15 +83,18 @@ type Lifecycle struct {
 	Candidates     []Candidate `json:"candidates"`
 }
 type Fact struct {
-	CardKey             string        `json:"cardKey"`
-	AppID               string        `json:"appId"`
-	Origin              string        `json:"origin"`
-	Catalog             *catalog.Item `json:"catalog"`
-	Installation        *Installation `json:"installation"`
-	InstallationQuality string        `json:"installationQuality"`
-	Service             Service       `json:"service"`
-	Operation           Operation     `json:"operation"`
-	Lifecycle           Lifecycle     `json:"lifecycle"`
+	CardKey             string                    `json:"cardKey"`
+	AppID               string                    `json:"appId"`
+	Origin              string                    `json:"origin"`
+	Catalog             *catalog.Item             `json:"catalog"`
+	Installation        *Installation             `json:"installation"`
+	InstallationQuality string                    `json:"installationQuality"`
+	Service             Service                   `json:"service"`
+	Operation           Operation                 `json:"operation"`
+	Lifecycle           Lifecycle                 `json:"lifecycle"`
+	StudioSource        string                    `json:"studioSource,omitempty"`
+	StudioReasonCode    *string                   `json:"studioReasonCode,omitempty"`
+	Studio              *catalog.AppVersionStudio `json:"studio,omitempty"`
 }
 type Facts struct {
 	SchemaVersion int            `json:"schemaVersion"`

@@ -24,12 +24,18 @@ func appCenterAdmissionReason(err error) string {
 		return "APPCENTER_EXECUTION_BINDING_UNSUPPORTED"
 	case errors.Is(err, ErrAppCenterBinding):
 		return "APPCENTER_BINDING_CHANGED"
+	case errors.Is(err, ErrAppCenterDependencyUnsatisfied):
+		return "DEPENDENCY_UNSATISFIED"
 	default:
 		return "APPCENTER_DEPENDENCY_UNAVAILABLE"
 	}
 }
 
 func (s *AppCenterAdmissionSource) projectCandidate(ctx context.Context, actor identity.IdentityContext, fact *appcenter.Fact, foreign bool, now time.Time) {
+	s.projectCandidateWithInstalled(ctx, actor, fact, foreign, nil, now)
+}
+
+func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Context, actor identity.IdentityContext, fact *appcenter.Fact, foreign bool, installedVersions map[string]string, now time.Time) {
 	if !slices.Contains(actor.Scopes, "app:manage") || fact.Operation.Blocking || fact.Operation.Quality != "known" || fact.InstallationQuality != "known" || fact.Origin == "observation" {
 		return
 	}
@@ -73,6 +79,13 @@ func (s *AppCenterAdmissionSource) projectCandidate(ctx context.Context, actor i
 			targetVersion = fact.Catalog.Version
 		}
 		execution, err := s.resolve(checkCtx, actor, Command{OrganizationID: actor.OrganizationID, StationID: actor.StationID, AppID: fact.AppID, AppVersion: targetVersion, Action: kind}, installation)
+		if err == nil && (kind == "install" || kind == "upgrade") && s.Catalog != nil {
+			if deps, depErr := s.Catalog.ResolveDependencies(checkCtx, fact.AppID, targetVersion); depErr != nil {
+				err = appcenter.ErrUnavailable
+			} else if !checkDependenciesAgainstInstalled(deps, installedVersions) {
+				err = ErrAppCenterDependencyUnsatisfied
+			}
+		}
 		if err == nil && s.Runtime == nil {
 			err = ErrAppCenterDispatch
 		}
@@ -125,6 +138,12 @@ func (s *AppCenterAdmissionSource) project(ctx context.Context, actor identity.I
 	if s == nil {
 		return
 	}
+	installedVersions := map[string]string{}
+	for _, item := range facts.Items {
+		if item.Installation != nil && item.Installation.State == "installed" {
+			installedVersions[item.AppID] = item.Installation.AppVersion
+		}
+	}
 	jobs := make(chan int)
 	var workers sync.WaitGroup
 	for n := 0; n < 4; n++ {
@@ -132,7 +151,7 @@ func (s *AppCenterAdmissionSource) project(ctx context.Context, actor identity.I
 		go func() {
 			defer workers.Done()
 			for i := range jobs {
-				s.projectCandidate(ctx, actor, &facts.Items[i], foreign[facts.Items[i].AppID], time.Now())
+				s.projectCandidateWithInstalled(ctx, actor, &facts.Items[i], foreign[facts.Items[i].AppID], installedVersions, time.Now())
 			}
 		}()
 	}

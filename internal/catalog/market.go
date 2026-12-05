@@ -63,16 +63,18 @@ type marketAppVersion struct {
 		PackageDigest    string  `json:"packageDigest"`
 		PackageSizeBytes int64   `json:"packageSizeBytes"`
 	} `json:"chart"`
-	Images       []Image  `json:"images"`
-	Models       []string `json:"models"`
-	Capabilities []string `json:"capabilities"`
+	Images       []Image            `json:"images"`
+	Models       []string           `json:"models"`
+	Capabilities []string           `json:"capabilities"`
+	Dependencies []MarketDependency `json:"dependencies"`
+	Studio       *AppVersionStudio  `json:"studio,omitempty"`
 }
 
 func defaultWorkloadName(appID string) string {
 	switch appID {
 	case "tryon":
 		return "tryon-mcp-server"
-	case "image-mcp", "video-mcp", "music-mcp", "speech-mcp":
+	case "image-mcp", "video-mcp", "music-mcp", "speech-mcp", "world-mcp":
 		return appID + "-server"
 	case "blender", "comfyui":
 		return appID + "-manager"
@@ -110,6 +112,8 @@ func LoadMarket(ctx context.Context, cfg MarketConfig, reader Reader) (*Service,
 		discoverer:   disc,
 		marketCfg:    &cfg,
 		versionCache: map[string]marketAppVersion{},
+		studioCache:  map[string]StudioResolution{},
+		studioMiss:   map[string]time.Time{},
 	}
 
 	if err := svc.RefreshMarket(ctx); err != nil {

@@ -141,6 +141,11 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 		if err = validateAppCenterExecution(*constrained, execution); err != nil {
 			return o, err
 		}
+		if c.Action == "install" || c.Action == "upgrade" {
+			if err = validateAppCenterDependencies(ctx, tx, s.StationID, u.OrganizationID, s.Catalog, c.AppID, c.AppVersion); err != nil {
+				return o, err
+			}
+		}
 	} else {
 		if s.Catalog == nil {
 			return o, identity.Invalid

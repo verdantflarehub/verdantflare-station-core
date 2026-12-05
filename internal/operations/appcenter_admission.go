@@ -183,6 +183,7 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				Action:         command.Action,
 				ReleaseDigest:  helm.ManifestDigest,
 				TemplateDigest: helm.PackageDigest,
+				Source:         "market",
 				marketRelease:  true,
 			}
 			if command.Action == "upgrade" && installed != nil {
