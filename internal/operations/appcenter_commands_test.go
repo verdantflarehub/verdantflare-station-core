@@ -19,7 +19,7 @@ func commandFixture() AppCenterCommand {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	return AppCenterCommand{1, Command{RequestID: "trace-1", IdempotencyKey: "command-key-1",
 		OrganizationID: "00000000-0000-7000-8000-000000000002", StationID: "00000000-0000-7000-8000-000000000003",
-		AppID: "test-app", AppVersion: "1.9.0", Action: "start"}, AppCenterExpected{&id, &revision, "1.9.0", &digest, &uid, digest}}
+		AppID: "test-app", AppVersion: "1.9.0", Action: "start"}, AppCenterExpected{&id, &revision, "1.9.0", &digest, &uid, digest, nil}}
 }
 
 func TestAppCenterCommandProtocol(t *testing.T) {

@@ -38,6 +38,8 @@ func (s *Server) serveAppCenterCommand(w http.ResponseWriter, r *http.Request, c
 	op, err := s.Operations.SubmitAppCenter(ctx, actor, input, s.Operations.AppCenterAdmissionSource.Admit)
 	if err != nil {
 		switch {
+		case errors.Is(err, operations.ErrForceBasisStale):
+			reply(w, 409, ErrorResponse{"FORCE_BASIS_STALE", "FORCE_BASIS_STALE: referenced failed upgrade is no longer current or was already used; refresh and decide again", requestID})
 		case errors.Is(err, operations.ErrAppCenterBinding):
 			reply(w, 409, ErrorResponse{"APPCENTER_BINDING_CHANGED", "Command binding changed", requestID})
 		case errors.Is(err, operations.ErrAppCenterRelease):

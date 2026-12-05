@@ -22,6 +22,9 @@ type AppCenterExpected struct {
 	ReleaseDigest        *string `json:"releaseDigest"`
 	WorkloadUID          *string `json:"workloadUID"`
 	PolicyRevision       string  `json:"policyRevision"`
+	// Optional admin force upgrade basis. Omitted when absent so historical
+	// request hashes are unchanged; when present it is part of the hash.
+	ForceBasisOperationID *string `json:"forceBasisOperationId,omitempty"`
 }
 
 type AppCenterCommand struct {
@@ -94,7 +97,8 @@ func (s *Service) SubmitAppCenter(ctx context.Context, u identity.IdentityContex
 func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identity.IdentityContext, in AppCenterCommand) (*Installation, error) {
 	// Semantic preconditions follow durable replay lookup. Changing even an
 	// inconsistent expected tuple under an accepted key is a payload conflict.
-	if in.Expected.AppVersion != in.Command.AppVersion || (in.Expected.InstallationID == nil) != (in.Expected.InstallationRevision == nil) {
+	if in.Expected.AppVersion != in.Command.AppVersion || (in.Expected.InstallationID == nil) != (in.Expected.InstallationRevision == nil) ||
+		(in.Expected.ForceBasisOperationID != nil && in.Command.Action != "upgrade") {
 		return nil, identity.Invalid
 	}
 	i, err := scanInstallation(tx.QueryRow(ctx, `SELECT `+installationColumns+` FROM station.app_installations WHERE station_id=$1 AND app_id=$2 AND state<>'removed' FOR UPDATE`, in.Command.StationID, in.Command.AppID))
@@ -129,6 +133,11 @@ func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecutio
 		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3) && in.Command.Action == "upgrade") && !adoption) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
 		!transitionDigest.MatchString(execution.TemplateDigest) || !transitionDigest.MatchString(execution.PolicyRevision) || in.Expected.ReleaseDigest == nil {
 		return ErrAppCenterRelease
+	}
+	// Force upgrades run only as a plain OCI upgrade (schema 2) and are never
+	// combined with a recovery baseline; dispatch maps them to Guard schema 5.
+	if in.Expected.ForceBasisOperationID != nil && (in.Command.Action != "upgrade" || execution.SchemaVersion != 2) {
+		return ErrAppCenterUnsupported
 	}
 	if execution.SchemaVersion == 3 || adoption {
 		if execution.RecoveryBaselineID == "" || !transitionDigest.MatchString(execution.RecoveryBaselineDigest) {

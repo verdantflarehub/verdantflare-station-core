@@ -129,6 +129,9 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 		if err != nil {
 			return o, err
 		}
+		if err = validateForceBasis(ctx, tx, u, *constrained, installed); err != nil {
+			return o, err
+		}
 		if admission == nil {
 			return o, ErrAppCenterRelease
 		}
@@ -181,7 +184,14 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	if c.Action == "restart" {
 		phase = "starting"
 	}
-	_, e = tx.Exec(ctx, `INSERT INTO station.app_operations(operation_id,request_id,user_id,organization_id,station_id,app_id,app_version,action,status,phase,idempotency_key,request_hash,expected_workload_uid) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'accepted',$9,$10,$11,$12)`, oid, c.RequestID, u.UserID, u.OrganizationID, s.StationID, c.AppID, c.AppVersion, c.Action, phase, c.IdempotencyKey, sum[:], c.ExpectedWorkloadUID)
+	var forceBasisID *string
+	if constrained != nil {
+		forceBasisID = constrained.Expected.ForceBasisOperationID
+	}
+	_, e = tx.Exec(ctx, `INSERT INTO station.app_operations(operation_id,request_id,user_id,organization_id,station_id,app_id,app_version,action,status,phase,idempotency_key,request_hash,expected_workload_uid,force_basis_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'accepted',$9,$10,$11,$12,$13)`, oid, c.RequestID, u.UserID, u.OrganizationID, s.StationID, c.AppID, c.AppVersion, c.Action, phase, c.IdempotencyKey, sum[:], c.ExpectedWorkloadUID, forceBasisID)
+	if forceBasisConflict(e) {
+		return o, ErrForceBasisStale
+	}
 	if e != nil {
 		return o, e
 	}
@@ -198,7 +208,11 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 			return o, e
 		}
 	}
-	_, e = tx.Exec(ctx, `INSERT INTO station.audit_events(event_id,request_id,user_id,organization_id,session_id,action,outcome) VALUES($1,$2,$3,$4,$5,$6,'succeeded')`, uuid.Must(uuid.NewV7()), c.RequestID, u.UserID, u.OrganizationID, u.SessionID, "app."+c.Action+".accepted")
+	if forceBasisID != nil {
+		_, e = tx.Exec(ctx, `INSERT INTO station.audit_events(event_id,request_id,user_id,organization_id,session_id,action,outcome,details) VALUES($1,$2,$3,$4,$5,$6,'succeeded',$7)`, uuid.Must(uuid.NewV7()), c.RequestID, u.UserID, u.OrganizationID, u.SessionID, "app.upgrade.force.accepted", forceAuditDetails(*constrained, installationID, execution))
+	} else {
+		_, e = tx.Exec(ctx, `INSERT INTO station.audit_events(event_id,request_id,user_id,organization_id,session_id,action,outcome) VALUES($1,$2,$3,$4,$5,$6,'succeeded')`, uuid.Must(uuid.NewV7()), c.RequestID, u.UserID, u.OrganizationID, u.SessionID, "app."+c.Action+".accepted")
+	}
 	if e != nil {
 		return o, e
 	}

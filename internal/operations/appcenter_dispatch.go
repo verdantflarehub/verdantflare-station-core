@@ -44,6 +44,18 @@ func appCenterDispatchInput(row *pb.AppRequest, prepared, execution, savedHash [
 	if fixed.AdoptionInstallationID != "" && fixed.AdoptionInstallationID != row.InstallationId {
 		return nil, ErrAppCenterBinding
 	}
-	return &pb.AppCenterRequest{Command: row, Guard: &pb.AppCenterGuard{SchemaVersion: uint32(fixed.SchemaVersion),
-		ReleaseDigest: fixed.ReleaseDigest, TemplateDigest: fixed.TemplateDigest, PolicyRevision: fixed.PolicyRevision, WorkloadUid: fixed.WorkloadUID, RecoveryBaselineId: fixed.RecoveryBaselineID, RecoveryBaselineDigest: fixed.RecoveryBaselineDigest}}, nil
+	guard := &pb.AppCenterGuard{SchemaVersion: uint32(fixed.SchemaVersion),
+		ReleaseDigest: fixed.ReleaseDigest, TemplateDigest: fixed.TemplateDigest, PolicyRevision: fixed.PolicyRevision, WorkloadUid: fixed.WorkloadUID, RecoveryBaselineId: fixed.RecoveryBaselineID, RecoveryBaselineDigest: fixed.RecoveryBaselineDigest}
+	if basis := in.Expected.ForceBasisOperationID; basis != nil {
+		// Guard schema 5 is the admin force upgrade: a plain OCI upgrade
+		// (bound schema 2) with no recovery baseline. Older Runtimes reject 5.
+		id, err := uuid.Parse(*basis)
+		if c.Action != "upgrade" || fixed.SchemaVersion != 2 || fixed.RecoveryBaselineID != "" || fixed.RecoveryBaselineDigest != "" ||
+			err != nil || id.String() != *basis || *basis == row.OperationId {
+			return nil, ErrAppCenterBinding
+		}
+		guard.SchemaVersion = 5
+		guard.ForceBasisOperationId = *basis
+	}
+	return &pb.AppCenterRequest{Command: row, Guard: guard}, nil
 }

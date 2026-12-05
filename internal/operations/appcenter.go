@@ -2,6 +2,7 @@ package operations
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -107,6 +108,15 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 			return empty, appcenter.ErrLimit
 		}
 	}
+	var forceBases map[string]forceBasis
+	if s.AppCenterAdmissionSource != nil {
+		if forceBases, err = readForceBases(ctx, tx, s.StationID, user.OrganizationID); err != nil {
+			if errors.Is(err, appcenter.ErrLimit) {
+				return empty, err
+			}
+			return empty, appcenter.ErrUnavailable
+		}
+	}
 	states := s.AppStates
 	if states == nil {
 		// Unconfigured collection still preserves the persistent installation
@@ -172,7 +182,7 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 	if err != nil {
 		return empty, err
 	}
-	s.AppCenterAdmissionSource.project(ctx, user, &facts, foreign)
+	s.AppCenterAdmissionSource.project(ctx, user, &facts, foreign, forceBases)
 	EnrichFactsStudio(ctx, s.Catalog, &facts, marketPackageDigests)
 	return facts, nil
 }

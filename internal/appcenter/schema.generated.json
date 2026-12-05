@@ -108,6 +108,10 @@
           "policyRevision": {
             "type": "string",
             "pattern": "^sha256:[a-f0-9]{64}$"
+          },
+          "forceBasisOperationId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
           }
         },
         "required": [
@@ -126,7 +130,31 @@
       "command",
       "expected"
     ],
-    "additionalProperties": false
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "expected": {
+              "required": [
+                "forceBasisOperationId"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "command": {
+              "properties": {
+                "action": {
+                  "const": "upgrade"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
   },
   "station://contracts/appcenter-v1/command-registry": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -677,7 +705,8 @@
               "restart",
               "delete",
               "progress",
-              "refresh"
+              "refresh",
+              "force_upgrade"
             ]
           },
           "enabled": {
@@ -1005,7 +1034,8 @@
               "stop",
               "restart",
               "delete",
-              "adopt"
+              "adopt",
+              "force_upgrade"
             ]
           },
           "enabled": {
@@ -1042,6 +1072,27 @@
               {
                 "type": "string",
                 "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forceBasisOperationId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "failedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "inFlightCalls": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
               },
               {
                 "type": "null"
@@ -1090,6 +1141,43 @@
                   "type": "string",
                   "pattern": "^sha256:[a-f0-9]{64}$"
                 }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "force_upgrade"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "forceBasisOperationId",
+                "failedAt",
+                "inFlightCalls"
+              ]
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "forceBasisOperationId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "failedAt"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "inFlightCalls"
+                    ]
+                  }
+                ]
               }
             }
           }
@@ -1464,6 +1552,43 @@
                 "type": "null"
               }
             ]
+          },
+          "upgradeBlocked": {
+            "type": "object",
+            "properties": {
+              "forceBasisOperationId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "failedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              },
+              "appVersion": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+              },
+              "inFlight": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "forceBasisOperationId",
+              "failedAt",
+              "appVersion",
+              "inFlight"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [

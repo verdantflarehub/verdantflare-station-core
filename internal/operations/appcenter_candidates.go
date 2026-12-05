@@ -36,7 +36,9 @@ func (s *AppCenterAdmissionSource) projectCandidate(ctx context.Context, actor i
 	s.projectCandidateWithInstalled(ctx, actor, fact, foreign, nil, now)
 }
 
-func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Context, actor identity.IdentityContext, fact *appcenter.Fact, foreign bool, installedVersions map[string]string, now time.Time) {
+// It returns the bound execution schema of an enabled upgrade candidate (0
+// otherwise) so a force_upgrade candidate can mirror only plain OCI upgrades.
+func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Context, actor identity.IdentityContext, fact *appcenter.Fact, foreign bool, installedVersions map[string]string, now time.Time) (upgradeSchema int) {
 	if !slices.Contains(actor.Scopes, "app:manage") || fact.Operation.Blocking || fact.Operation.Quality != "known" || fact.InstallationQuality != "known" || fact.Origin == "observation" {
 		return
 	}
@@ -129,6 +131,9 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 				reason = "APPCENTER_BINDING_CHANGED"
 			}
 		}
+		if kind == "upgrade" && err == nil && reason == "" {
+			upgradeSchema = execution.SchemaVersion
+		}
 		for i := range fact.Lifecycle.Candidates {
 			candidate := &fact.Lifecycle.Candidates[i]
 			if candidate.Kind != kind {
@@ -141,9 +146,10 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 			}
 		}
 	}
+	return upgradeSchema
 }
 
-func (s *AppCenterAdmissionSource) project(ctx context.Context, actor identity.IdentityContext, facts *appcenter.Facts, foreign map[string]bool) {
+func (s *AppCenterAdmissionSource) project(ctx context.Context, actor identity.IdentityContext, facts *appcenter.Facts, foreign map[string]bool, forceBases map[string]forceBasis) {
 	if s == nil {
 		return
 	}
@@ -160,7 +166,8 @@ func (s *AppCenterAdmissionSource) project(ctx context.Context, actor identity.I
 		go func() {
 			defer workers.Done()
 			for i := range jobs {
-				s.projectCandidateWithInstalled(ctx, actor, &facts.Items[i], foreign[facts.Items[i].AppID], installedVersions, time.Now())
+				schema := s.projectCandidateWithInstalled(ctx, actor, &facts.Items[i], foreign[facts.Items[i].AppID], installedVersions, time.Now())
+				projectForceUpgrade(actor, &facts.Items[i], forceBases, schema)
 			}
 		}()
 	}

@@ -77,7 +77,34 @@ type Candidate struct {
 	AppVersion          string  `json:"appVersion"`
 	ReleaseDigest       *string `json:"releaseDigest"`
 	ExpectedWorkloadUID *string `json:"expectedWorkloadUID"`
+	// force_upgrade only: the failed INSTALLATION_BUSY upgrade it overrides.
+	// InFlightCalls is null when the failure message carried no count.
+	ForceBasisOperationID *string    `json:"forceBasisOperationId,omitempty"`
+	FailedAt              *time.Time `json:"failedAt,omitempty"`
+	InFlightCalls         *int64     `json:"inFlightCalls,omitempty"`
 }
+
+// MarshalJSON keeps the original six fields for every other kind and always
+// emits the three force fields (inFlightCalls may be null) for force_upgrade.
+func (c Candidate) MarshalJSON() ([]byte, error) {
+	type plain Candidate
+	if c.Kind != "force_upgrade" {
+		c.ForceBasisOperationID, c.FailedAt, c.InFlightCalls = nil, nil, nil
+		return json.Marshal(plain(c))
+	}
+	var at *time.Time
+	if c.FailedAt != nil {
+		v := c.FailedAt.UTC()
+		at = &v
+	}
+	return json.Marshal(struct {
+		plain
+		ForceBasisOperationID *string    `json:"forceBasisOperationId"`
+		FailedAt              *time.Time `json:"failedAt"`
+		InFlightCalls         *int64     `json:"inFlightCalls"`
+	}{plain(c), c.ForceBasisOperationID, at, c.InFlightCalls})
+}
+
 type Lifecycle struct {
 	PolicyRevision string      `json:"policyRevision"`
 	Candidates     []Candidate `json:"candidates"`

@@ -32,8 +32,8 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 		return false, err
 	}
 	var preparedRaw, executionRaw, requestHash []byte
-	var idempotencyKey string
-	err = tx.QueryRow(ctx, `SELECT i.prepared,i.execution,o.request_hash,o.idempotency_key FROM station.appcenter_operation_inputs i JOIN station.app_operations o USING(operation_id) WHERE i.operation_id=$1`, in.OperationId).Scan(&preparedRaw, &executionRaw, &requestHash, &idempotencyKey)
+	var idempotencyKey, forceBasisID string
+	err = tx.QueryRow(ctx, `SELECT i.prepared,i.execution,o.request_hash,o.idempotency_key,COALESCE(o.force_basis_operation_id::text,'') FROM station.appcenter_operation_inputs i JOIN station.app_operations o USING(operation_id) WHERE i.operation_id=$1`, in.OperationId).Scan(&preparedRaw, &executionRaw, &requestHash, &idempotencyKey, &forceBasisID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return true, err
 	}
@@ -47,6 +47,10 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 			return postponeDispatch(ctx, tx, in.OperationId, ErrAppCenterBinding)
 		}
 		bound, err = appCenterDispatchInput(in, preparedRaw, executionRaw, requestHash, idempotencyKey)
+		if err == nil && bound.Guard.ForceBasisOperationId != forceBasisID {
+			// The durable column and the hash-bound prepared input must agree.
+			err = ErrAppCenterBinding
+		}
 		if err != nil {
 			return postponeDispatch(ctx, tx, in.OperationId, err)
 		}
