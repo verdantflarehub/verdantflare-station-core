@@ -78,3 +78,45 @@ func TestAppCenterCandidatesUseLocalEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestAppCenterDiscardsUpgradeBelowObservedImage(t *testing.T) {
+	source, actor, installed, _, runtime := admissionFixture(t)
+	now := time.Now()
+	target := catalog.Image{Component: "gateway", Image: "registry.example/app:google-flow-v0.3.13"}
+	for _, test := range []struct {
+		name, uid, image string
+		wantCandidate    bool
+		staleObservation bool
+	}{
+		{"older candidate", runtime.uid, "registry.example/app:google-flow-v0.3.14", false, false},
+		{"same image reconciliation", runtime.uid, target.Image, true, false},
+		{"forward upgrade", runtime.uid, "registry.example/app:google-flow-v0.3.12", true, false},
+		{"different image family", runtime.uid, "registry.example/app:other-v0.3.14", true, false},
+		{"stale workload identity", "different-uid", "registry.example/app:google-flow-v0.3.14", true, false},
+		{"different observation time", runtime.uid, "registry.example/app:google-flow-v0.3.14", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			observedAt := now
+			if test.staleObservation {
+				observedAt = now.Add(-time.Second)
+			}
+			fact := appcenter.Fact{AppID: installed.AppID, Origin: "installation", InstallationQuality: "known",
+				Installation: &appcenter.Installation{InstallationID: installed.InstallationID, AppVersion: "0.3.12", State: "installed"},
+				Operation:    appcenter.Operation{Quality: "known"},
+				Service:      appcenter.Service{State: "ready", Quality: "known", ObservedAt: &now, WorkloadUID: &runtime.uid},
+				Catalog: &catalog.Item{Entry: catalog.Entry{Version: "0.3.13", Helm: &catalog.Helm{}, Images: []catalog.Image{target}},
+					Deployment: catalog.Observation{UID: test.uid, ObservedAt: observedAt, Images: []catalog.Image{{Component: target.Component, Image: test.image}}}},
+				Lifecycle: appcenter.Lifecycle{Candidates: []appcenter.Candidate{{Kind: "upgrade", AppVersion: "0.3.13"}, {Kind: "stop", AppVersion: "0.3.12"}}},
+			}
+			source.projectCandidate(context.Background(), actor, &fact, false, now)
+			hasUpgrade, hasStop := false, false
+			for _, candidate := range fact.Lifecycle.Candidates {
+				hasUpgrade = hasUpgrade || candidate.Kind == "upgrade"
+				hasStop = hasStop || candidate.Kind == "stop"
+			}
+			if hasUpgrade != test.wantCandidate || !hasStop || runtime.calls != 0 {
+				t.Fatalf("unexpected projected candidates: %+v, runtime calls %d", fact.Lifecycle.Candidates, runtime.calls)
+			}
+		})
+	}
+}

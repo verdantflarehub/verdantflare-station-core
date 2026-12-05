@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 )
 
@@ -49,6 +50,14 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 	if fact.Service.Quality != "known" || fact.Service.ObservedAt == nil || fact.Service.ObservedAt.After(now.Add(2*time.Second)) || !now.Before(fact.Service.ObservedAt.Add(15*time.Second)) {
 		return
 	}
+	observedDowngrade := fact.Catalog != nil && fact.Service.WorkloadUID != nil &&
+		fact.Catalog.Deployment.UID == *fact.Service.WorkloadUID &&
+		fact.Catalog.Deployment.ObservedAt.Equal(*fact.Service.ObservedAt) && catalogCandidateDowngradesObservedImage(fact.Catalog)
+	if observedDowngrade {
+		fact.Lifecycle.Candidates = slices.DeleteFunc(fact.Lifecycle.Candidates, func(candidate appcenter.Candidate) bool {
+			return candidate.Kind == "upgrade"
+		})
+	}
 	var installation *Installation
 	var kinds []string
 	version := ""
@@ -61,7 +70,7 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 		} else if fact.Service.State == "ready" || fact.Service.State == "degraded" || fact.Service.State == "running" || fact.Service.State == "starting" {
 			kinds = []string{"stop", "restart", "delete"}
 		}
-		if len(kinds) > 0 && fact.Catalog != nil && fact.Catalog.Helm != nil && appcenter.VersionNewer(fact.Catalog.Version, fact.Installation.AppVersion) {
+		if len(kinds) > 0 && !observedDowngrade && fact.Catalog != nil && fact.Catalog.Helm != nil && appcenter.VersionNewer(fact.Catalog.Version, fact.Installation.AppVersion) {
 			kinds = append(kinds, "upgrade")
 		}
 	} else if fact.Origin == "catalog" && fact.Installation == nil && fact.Catalog != nil && fact.Service.State == "absent" {
@@ -161,4 +170,47 @@ func (s *AppCenterAdmissionSource) project(ctx context.Context, actor identity.I
 	close(jobs)
 	workers.Wait()
 	facts.RecomputeRevision()
+}
+
+// Only compare the same observed component and image family. Catalog images
+// describe the fixed Hub version; the fresh observation describes the
+// existing Deployment after AppCenter has checked its UID and ownership.
+func catalogCandidateDowngradesObservedImage(entry *catalog.Item) bool {
+	if entry == nil {
+		return false
+	}
+	for _, target := range entry.Images {
+		targetFamily, targetVersion := catalogImageVersion(target.Image)
+		if targetFamily == "" {
+			continue
+		}
+		for _, observed := range entry.Deployment.Images {
+			if observed.Component != target.Component {
+				continue
+			}
+			observedFamily, observedVersion := catalogImageVersion(observed.Image)
+			if observedFamily == targetFamily && appcenter.VersionNewer(observedVersion, targetVersion) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func catalogImageVersion(image string) (family, version string) {
+	tagStart := strings.LastIndex(image, ":")
+	if tagStart <= strings.LastIndex(image, "/") || strings.Contains(image, "@") {
+		return "", ""
+	}
+	tag := image[tagStart+1:]
+	tagPrefix := ""
+	if versionStart := strings.LastIndex(tag, "-v"); versionStart >= 0 {
+		tagPrefix, tag = tag[:versionStart+2], tag[versionStart+2:]
+	} else if strings.HasPrefix(tag, "v") {
+		tagPrefix, tag = "v", tag[1:]
+	}
+	if !appCenterVersion.MatchString(tag) {
+		return "", ""
+	}
+	return image[:tagStart+1] + tagPrefix, tag
 }
