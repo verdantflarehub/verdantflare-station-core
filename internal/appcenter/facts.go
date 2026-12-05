@@ -195,7 +195,7 @@ func opFor(app string, records []OperationRecord, user identity.IdentityContext)
 		result.Status = Text(r.Status)
 		result.Phase = Text(r.Phase)
 		result.CanRead = true
-		at := r.UpdatedAt
+		at := r.UpdatedAt.UTC()
 		result.UpdatedAt = &at
 	}
 	return result

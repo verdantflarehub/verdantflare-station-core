@@ -126,13 +126,17 @@ func TestAppCenterForeignDataRedacted(t *testing.T) {
 }
 
 func TestAppCenterOperationPrecedenceAndRedaction(t *testing.T) {
-	terminal := OperationRecord{AppID: "app", OperationID: "finished", UserID: "user", OrganizationID: "org", Protocol: "lifecycle", Status: "succeeded", Phase: "completed", UpdatedAt: fixtureTime}
+	offset := time.FixedZone("station-local", -5*60*60)
+	terminal := OperationRecord{AppID: "app", OperationID: "finished", UserID: "user", OrganizationID: "org", Protocol: "lifecycle", Status: "succeeded", Phase: "completed", UpdatedAt: fixtureTime.In(offset)}
 	active := OperationRecord{AppID: "app", OperationID: "active", UserID: "user", OrganizationID: "org", Protocol: "transition", Status: "recovery_required", Phase: "recovery_required", UpdatedAt: fixtureTime.Add(time.Second)}
 	i := installed("app")
 	i.LastOperationID = Text("finished")
 	f := build(t, nil, []Record{i}, []OperationRecord{terminal})
 	if f.Items[0].Operation.Blocking || !f.Items[0].Operation.CanRead || f.Items[0].Installation.LastOperationID == nil {
 		t.Fatal("terminal operation blocked or vanished")
+	}
+	if got := f.Items[0].Operation.UpdatedAt; got == nil || got.Format(time.RFC3339) != fixtureTime.Format(time.RFC3339) {
+		t.Fatalf("operation timestamp must serialize in UTC: %v", got)
 	}
 	for _, ops := range [][]OperationRecord{{terminal, active}, {active, terminal}} {
 		f = build(t, nil, []Record{i}, ops)
