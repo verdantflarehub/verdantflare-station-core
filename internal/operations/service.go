@@ -26,6 +26,7 @@ type Command struct {
 	AppID               string `json:"app_id"`
 	AppVersion          string `json:"app_version"`
 	Action              string `json:"action"`
+	adoptExisting       bool
 }
 type Operation struct {
 	RequestID      string `json:"request_id"`
@@ -131,7 +132,9 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 		if admission == nil {
 			return o, ErrAppCenterRelease
 		}
-		execution, err = admission(ctx, u, c, installed)
+		admissionCommand := c
+		admissionCommand.adoptExisting = c.Action == "install" && constrained.Expected.WorkloadUID != nil
+		execution, err = admission(ctx, u, admissionCommand, installed)
 		if err != nil {
 			return o, err
 		}
@@ -160,7 +163,7 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	if busy {
 		return o, identity.Conflict
 	}
-	installationID, e := reserveInstallation(ctx, tx, u, c, preinstalled)
+	installationID, e := reserveInstallation(ctx, tx, u, c, preinstalled, execution.AdoptionInstallationID)
 	if e != nil {
 		return o, e
 	}

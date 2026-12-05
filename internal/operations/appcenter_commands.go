@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
@@ -42,6 +43,7 @@ type AppCenterExecution struct {
 	WorkloadUID            string `json:"workloadUID"`
 	RecoveryBaselineID     string `json:"recoveryBaselineId,omitempty"`
 	RecoveryBaselineDigest string `json:"recoveryBaselineDigest,omitempty"`
+	AdoptionInstallationID string `json:"adoptionInstallationId,omitempty"`
 	marketRelease          bool
 }
 
@@ -99,7 +101,7 @@ func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identit
 		return nil, err
 	}
 	if in.Command.Action == "install" {
-		if err == nil || in.Expected.InstallationID != nil || in.Expected.InstallationRevision != nil || in.Expected.WorkloadUID != nil {
+		if err == nil || in.Expected.InstallationID != nil || in.Expected.InstallationRevision != nil {
 			return nil, ErrAppCenterBinding
 		}
 		return nil, nil
@@ -121,17 +123,27 @@ func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identit
 }
 
 func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecution) error {
+	adoption := execution.SchemaVersion == 4 && in.Command.Action == "install"
 	if execution.AppID != in.Command.AppID || execution.AppVersion != in.Command.AppVersion || execution.Action != in.Command.Action ||
-		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3) && in.Command.Action == "upgrade")) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
+		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3) && in.Command.Action == "upgrade") && !adoption) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
 		!transitionDigest.MatchString(execution.TemplateDigest) || !transitionDigest.MatchString(execution.PolicyRevision) || in.Expected.ReleaseDigest == nil {
 		return ErrAppCenterRelease
 	}
-	if execution.SchemaVersion == 3 {
+	if execution.SchemaVersion == 3 || adoption {
 		if execution.RecoveryBaselineID == "" || !transitionDigest.MatchString(execution.RecoveryBaselineDigest) {
 			return ErrAppCenterRelease
 		}
 	} else if execution.RecoveryBaselineID != "" || execution.RecoveryBaselineDigest != "" {
 		return ErrAppCenterRelease
+	}
+	if adoption {
+		id, err := uuid.Parse(execution.AdoptionInstallationID)
+		if err != nil || id.Version() != 7 || id.String() != execution.AdoptionInstallationID ||
+			in.Expected.WorkloadUID == nil || in.Expected.InstallationID != nil {
+			return ErrAppCenterBinding
+		}
+	} else if execution.AdoptionInstallationID != "" || (in.Command.Action == "install" && in.Expected.WorkloadUID != nil) {
+		return ErrAppCenterBinding
 	}
 	wantUID := ""
 	if in.Expected.WorkloadUID != nil {

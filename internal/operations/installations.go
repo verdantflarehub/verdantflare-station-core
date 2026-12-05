@@ -30,7 +30,7 @@ type Installation struct {
 
 // reserveInstallation runs under Submit's Station/App advisory lock and transaction.
 // Idempotent operation replay is resolved before this function is called.
-func reserveInstallation(ctx context.Context, tx pgx.Tx, user identity.IdentityContext, c Command, preinstalled *PreinstalledCommand) (string, error) {
+func reserveInstallation(ctx context.Context, tx pgx.Tx, user identity.IdentityContext, c Command, preinstalled *PreinstalledCommand, adoptionID ...string) (string, error) {
 	var id, org, installedVersion, state string
 	var bound bool
 	err := tx.QueryRow(ctx, `SELECT installation_id::text,organization_id::text,app_version,state,EXISTS(SELECT 1 FROM station.preinstalled_installation_bindings b WHERE b.installation_id=station.app_installations.installation_id) FROM station.app_installations WHERE station_id=$1 AND app_id=$2 AND state <> 'removed' FOR UPDATE`, c.StationID, c.AppID).Scan(&id, &org, &installedVersion, &state, &bound)
@@ -55,7 +55,11 @@ func reserveInstallation(ctx context.Context, tx pgx.Tx, user identity.IdentityC
 	if !slices.Contains([]string{"install", "start", "adopt"}, c.Action) {
 		return "", nil
 	}
-	id = uuid.Must(uuid.NewV7()).String()
+	if len(adoptionID) == 1 && adoptionID[0] != "" {
+		id = adoptionID[0]
+	} else {
+		id = uuid.Must(uuid.NewV7()).String()
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO station.app_installations(installation_id,created_by,organization_id,station_id,app_id,app_version,state) VALUES($1,$2,$3,$4,$5,$6,'pending')`, id, user.UserID, user.OrganizationID, c.StationID, c.AppID, c.AppVersion)
 	return id, err
 }

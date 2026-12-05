@@ -118,6 +118,22 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 		if installed != nil {
 			return zero, ErrAppCenterBinding
 		}
+		if command.adoptExisting {
+			b, err := adoptionBaseline(actor, command)
+			if err != nil {
+				return zero, err
+			}
+			if b == nil {
+				return zero, ErrAppCenterBinding
+			}
+			return AppCenterExecution{
+				SchemaVersion: 4, Action: command.Action, AppID: b.AppID, AppVersion: b.TargetVersion,
+				ReleaseDigest: b.Adoption.ManifestDigest, TemplateDigest: b.TargetPackageDigest,
+				PolicyRevision: appcenter.Digest([]string{"studio.appcenter.adoption.v1", b.Digest}),
+				WorkloadUID:    b.WorkloadUID, AdoptionInstallationID: b.InstallationID,
+				RecoveryBaselineID: b.ID, RecoveryBaselineDigest: b.Digest,
+			}, nil
+		}
 	} else if command.Action == "upgrade" {
 		if installed == nil || installed.StationID != actor.StationID || installed.OrganizationID != actor.OrganizationID || installed.AppID != command.AppID ||
 			!appCenterUpgradeVersionAllowed(command.AppVersion, installed.AppVersion) || installed.State != "installed" {
@@ -265,7 +281,7 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 			return zero, identity.Denied
 		}
 	}
-	installationID := ""
+	installationID := execution.AdoptionInstallationID
 	if installed != nil {
 		installationID = installed.InstallationID
 	}
@@ -290,7 +306,11 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 		len(observation.Namespace) > 63 || !appCenterKubernetesName.MatchString(observation.Namespace) || len(observation.WorkloadName) > 63 || !appCenterKubernetesName.MatchString(observation.WorkloadName) {
 		return zero, ErrAppCenterBinding
 	}
-	if command.Action == "install" {
+	if execution.SchemaVersion == 4 {
+		if observation.State != "stopped" || observation.WorkloadUid != execution.WorkloadUID {
+			return zero, ErrAppCenterBinding
+		}
+	} else if command.Action == "install" {
 		if observation.State != "absent" || observation.WorkloadUid != "" {
 			return zero, ErrAppCenterBinding
 		}
@@ -328,10 +348,32 @@ func recoveryForInstallation(actor identity.IdentityContext, installed *Installa
 	}
 	var found *recoverybaseline.Baseline
 	for _, b := range baselines {
-		if b.StationID != actor.StationID || b.OrganizationID != actor.OrganizationID || b.AppID != installed.AppID || b.InstallationID != installed.InstallationID || b.TargetVersion != version || b.TargetPackageDigest != digest {
+		if b.Adoption != nil || b.StationID != actor.StationID || b.OrganizationID != actor.OrganizationID || b.AppID != installed.AppID || b.InstallationID != installed.InstallationID || b.TargetVersion != version || b.TargetPackageDigest != digest {
 			continue
 		}
 		if !b.Current(time.Now()) || found != nil {
+			return nil, ErrAppCenterBinding
+		}
+		copy := b
+		found = &copy
+	}
+	return found, nil
+}
+
+// This baseline lets operators adopt a proven original release before its
+// directory version becomes available for normal installation.
+func adoptionBaseline(actor identity.IdentityContext, command Command) (*recoverybaseline.Baseline, error) {
+	baselines, err := recoverybaseline.Load(os.Getenv(recoverybaseline.AdoptionEnv))
+	if err != nil {
+		return nil, ErrAppCenterRelease
+	}
+	var found *recoverybaseline.Baseline
+	for _, b := range baselines {
+		if b.Adoption == nil || b.StationID != actor.StationID || b.OrganizationID != actor.OrganizationID ||
+			b.AppID != command.AppID || b.TargetVersion != command.AppVersion || !b.Current(time.Now()) {
+			continue
+		}
+		if found != nil {
 			return nil, ErrAppCenterBinding
 		}
 		copy := b

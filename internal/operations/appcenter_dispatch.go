@@ -29,7 +29,7 @@ func appCenterDispatchInput(row *pb.AppRequest, prepared, execution, savedHash [
 		return nil, ErrAppCenterBinding
 	}
 	if c.Action == "install" {
-		if in.Expected.InstallationID != nil || in.Expected.WorkloadUID != nil {
+		if in.Expected.InstallationID != nil {
 			return nil, ErrAppCenterBinding
 		}
 	} else if in.Expected.InstallationID == nil || *in.Expected.InstallationID != row.InstallationId {
@@ -39,6 +39,9 @@ func appCenterDispatchInput(row *pb.AppRequest, prepared, execution, savedHash [
 	decoder := json.NewDecoder(bytes.NewReader(execution))
 	decoder.DisallowUnknownFields()
 	if len(execution) > 4096 || decoder.Decode(&fixed) != nil || decoder.Decode(new(any)) != io.EOF || validateAppCenterExecution(in, fixed) != nil {
+		return nil, ErrAppCenterBinding
+	}
+	if fixed.AdoptionInstallationID != "" && fixed.AdoptionInstallationID != row.InstallationId {
 		return nil, ErrAppCenterBinding
 	}
 	return &pb.AppCenterRequest{Command: row, Guard: &pb.AppCenterGuard{SchemaVersion: uint32(fixed.SchemaVersion),
