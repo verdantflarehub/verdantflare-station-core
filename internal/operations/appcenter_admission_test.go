@@ -18,6 +18,7 @@ import (
 )
 
 type admissionRuntime struct {
+	pb.AppCenterRuntimeClient
 	calls  int
 	uid    string
 	err    error

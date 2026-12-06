@@ -57,6 +57,7 @@ type Service struct {
 	TransitionReleases         *TransitionReleases
 	AppCenterRuntime           pb.AppCenterRuntimeClient
 	AppCenterAdmissionSource   *AppCenterAdmissionSource
+	SnapshotInstallationLookup func(ctx context.Context, orgID, stationID, appID string) (Installation, error)
 }
 
 func (s *Service) Submit(ctx context.Context, u identity.IdentityContext, c Command) (Operation, error) {

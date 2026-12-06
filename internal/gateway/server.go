@@ -304,6 +304,9 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	if isBusinessIdentityMutation(r.URL.Path) {
 		routes[r.URL.Path] = "POST"
 	}
+	if _, ok := matchAppSnapshotPath(r.URL.Path); ok {
+		routes[r.URL.Path] = "GET"
+	}
 	if r.URL.Path == mappingsPath {
 		routes[r.URL.Path] = "GET, POST"
 	}
@@ -511,6 +514,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	if isBusinessIdentityMutation(route) {
 		s.businessIdentityMutation(w, r, requestID, user)
+		return
+	}
+	if appID, ok := matchAppSnapshotPath(route); ok {
+		s.serveAppSnapshot(w, r, ctx, requestID, user, appID)
 		return
 	}
 	if route == "/appcenter/v1/facts" {

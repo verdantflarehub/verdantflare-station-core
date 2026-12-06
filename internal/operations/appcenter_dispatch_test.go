@@ -16,6 +16,7 @@ import (
 )
 
 type protectedRuntimeStub struct {
+	pb.AppCenterRuntimeClient
 	calls []*pb.AppCenterRequest
 	err   error
 }
