@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -95,4 +97,83 @@ func TestServeAppSnapshotStatusMappingsAndGuards(t *testing.T) {
 	if w.Code != http.StatusNotImplemented || errResp.Code != "SNAPSHOT_UNSUPPORTED" {
 		t.Fatalf("expected 501 SNAPSHOT_UNSUPPORTED, got %d / %+v", w.Code, errResp)
 	}
+}
+
+func TestServeAppSnapshotLegacyDescriptorTwoLayerHTTP(t *testing.T) {
+	// Register a gRPC service descriptor containing ONLY legacy methods (no SnapshotApp).
+	type legacyOnly interface{}
+	legacyDesc := &grpc.ServiceDesc{
+		ServiceName: pb.AppCenterRuntime_ServiceDesc.ServiceName,
+		HandlerType: (*legacyOnly)(nil),
+		Methods: []grpc.MethodDesc{
+			{MethodName: "ReconcileBound", Handler: func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+				return &pb.AppProgress{}, nil
+			}},
+			{MethodName: "InspectBound", Handler: func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+				return &pb.AppCenterObservation{}, nil
+			}},
+		},
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	grpcSrv := grpc.NewServer()
+	grpcSrv.RegisterService(legacyDesc, struct{}{})
+	go func() { _ = grpcSrv.Serve(lis) }()
+	defer grpcSrv.Stop()
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	actor := identity.IdentityContext{
+		UserID:         "11111111-1111-4111-8111-111111111111",
+		OrganizationID: "22222222-2222-4222-8222-222222222222",
+		StationID:      "33333333-3333-4333-8333-333333333333",
+		Roles:          []string{"admin"},
+		Scopes:         []string{"app:read", "app:manage"},
+	}
+	coreSrv := &Server{
+		Operations: &operations.Service{
+			StationID:        actor.StationID,
+			AppCenterRuntime: pb.NewAppCenterRuntimeClient(conn),
+			SnapshotInstallationLookup: func(ctx context.Context, orgID, stationID, appID string) (operations.Installation, error) {
+				return operations.Installation{InstallationID: "01950000-0000-7000-8000-000000000001", AppID: appID, AppVersion: "0.1.24", StationID: stationID, OrganizationID: orgID, State: "installed"}, nil
+			},
+		},
+	}
+	coreHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coreSrv.serveAppSnapshot(w, r, r.Context(), "req-legacy", actor, "chatgpt")
+	}))
+	defer coreHTTP.Close()
+
+	// Layer 1 (Core HTTP) + Layer 2 (Studio-equivalent HTTP forwarding proxy preserving 501 SNAPSHOT_UNSUPPORTED)
+	studioHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp, err := http.Get(coreHTTP.URL + "/api/v1/apps/chatgpt/snapshot")
+		if err != nil {
+			t.Fatalf("proxy to core: %v", err)
+		}
+		defer resp.Body.Close()
+		var body ErrorResponse
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer studioHTTP.Close()
+
+	resp, err := http.Get(studioHTTP.URL + "/studio/appcenter/v1/apps/chatgpt/snapshot")
+	if err != nil {
+		t.Fatalf("call studio: %v", err)
+	}
+	defer resp.Body.Close()
+	var errResp ErrorResponse
+	_ = json.NewDecoder(resp.Body).Decode(&errResp)
+	if resp.StatusCode != http.StatusNotImplemented || errResp.Code != "SNAPSHOT_UNSUPPORTED" {
+		t.Fatalf("expected 501 SNAPSHOT_UNSUPPORTED across 2 HTTP layers, got %d / %+v", resp.StatusCode, errResp)
+	}
+	t.Logf("legacy_descriptor_2layer_http: status=%d code=%s", resp.StatusCode, errResp.Code)
 }

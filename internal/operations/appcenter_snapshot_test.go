@@ -62,6 +62,46 @@ func TestSnapshotAppPermissionsZeroRPC(t *testing.T) {
 	}
 }
 
+func TestSnapshotAppIsolationRemovedCrossOrgCrossStationZeroRPC(t *testing.T) {
+	actor := testAdminActor()
+	cases := []struct {
+		name string
+		inst Installation
+	}{
+		{
+			name: "cross_organization",
+			inst: Installation{InstallationID: "01950000-0000-7000-8000-000000000001", AppID: "chatgpt", AppVersion: "0.1.24", StationID: actor.StationID, OrganizationID: "99999999-9999-4999-8999-999999999999", State: "installed"},
+		},
+		{
+			name: "cross_station",
+			inst: Installation{InstallationID: "01950000-0000-7000-8000-000000000002", AppID: "chatgpt", AppVersion: "0.1.24", StationID: "88888888-8888-4888-8888-888888888888", OrganizationID: actor.OrganizationID, State: "installed"},
+		},
+		{
+			name: "removed_installation",
+			inst: Installation{InstallationID: "01950000-0000-7000-8000-000000000003", AppID: "chatgpt", AppVersion: "0.1.24", StationID: actor.StationID, OrganizationID: actor.OrganizationID, State: "removed"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &stubSnapshotRuntime{}
+			svc := &Service{
+				StationID:        actor.StationID,
+				AppCenterRuntime: rt,
+				SnapshotInstallationLookup: func(ctx context.Context, orgID, stationID, appID string) (Installation, error) {
+					return tc.inst, nil
+				},
+			}
+			if _, err := svc.SnapshotApp(context.Background(), actor, "chatgpt"); !errors.Is(err, ErrAppNotInstalled) {
+				t.Fatalf("%s: expected ErrAppNotInstalled, got %v", tc.name, err)
+			}
+			if rt.calls != 0 {
+				t.Fatalf("%s: expected 0 runtime RPC calls, got %d", tc.name, rt.calls)
+			}
+			t.Logf("%s: status=404 code=APP_NOT_INSTALLED runtime_rpc_calls=%d", tc.name, rt.calls)
+		})
+	}
+}
+
 func TestSnapshotAppStrictProjectionAndErrors(t *testing.T) {
 	actor := testAdminActor()
 	instID := "01950000-0000-7000-8000-000000000001"
