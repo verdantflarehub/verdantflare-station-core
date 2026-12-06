@@ -48,6 +48,7 @@ type AppCenterExecution struct {
 	RecoveryBaselineID     string `json:"recoveryBaselineId,omitempty"`
 	RecoveryBaselineDigest string `json:"recoveryBaselineDigest,omitempty"`
 	AdoptionInstallationID string `json:"adoptionInstallationId,omitempty"`
+	DevelopmentGrant       string `json:"developmentGrant,omitempty"`
 	marketRelease          bool
 }
 
@@ -136,7 +137,7 @@ func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecutio
 	}
 	// Force upgrades run only as a plain OCI upgrade (schema 2) and are never
 	// combined with a recovery baseline; dispatch maps them to Guard schema 5.
-	if in.Expected.ForceBasisOperationID != nil && (in.Command.Action != "upgrade" || execution.SchemaVersion != 2) {
+	if in.Expected.ForceBasisOperationID != nil && (in.Command.Action != "upgrade" || execution.SchemaVersion != 2 || execution.DevelopmentGrant != "") {
 		return ErrAppCenterUnsupported
 	}
 	if execution.SchemaVersion == 3 || adoption {

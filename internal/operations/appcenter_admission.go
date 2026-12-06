@@ -45,11 +45,12 @@ type AppCenterReleasePolicy struct {
 // Configuration and original release bytes are operator-controlled. Neither a
 // browser request nor the catalog chooses a source path or RPC endpoint.
 type AppCenterAdmissionSource struct {
-	Path       string
-	Catalog    *catalog.Service
-	Management *TransitionReleases
-	Dashboard  *DashboardReleases
-	Runtime    pb.AppCenterRuntimeClient
+	Path               string
+	Catalog            *catalog.Service
+	Management         *TransitionReleases
+	Dashboard          *DashboardReleases
+	Runtime            pb.AppCenterRuntimeClient
+	DevelopmentUpgrade *DevelopmentUpgrade
 }
 
 type AppCenterAdmissionResult struct {
@@ -110,6 +111,7 @@ func (s *AppCenterAdmissionSource) Admit(ctx context.Context, actor identity.Ide
 // candidates must never use Runtime inspection as a read dependency.
 func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.IdentityContext, command Command, installed *Installation) (AppCenterExecution, error) {
 	var zero AppCenterExecution
+	var developmentHelm *catalog.Helm
 	if !slices.Contains(actor.Roles, "admin") || !slices.Contains(actor.Scopes, "app:manage") || !slices.Contains(actor.Scopes, "app:read") ||
 		actor.StationID != command.StationID || actor.OrganizationID != command.OrganizationID {
 		return zero, identity.Denied
@@ -142,8 +144,20 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 		if s == nil || s.Catalog == nil {
 			return zero, ErrAppCenterUnsupported
 		}
-		if entry, ok := s.Catalog.Entry(command.AppID); !ok || entry.Version != command.AppVersion {
+		entry, ok := s.Catalog.Entry(command.AppID)
+		if !ok {
 			return zero, ErrAppCenterBinding
+		}
+		if entry.Version != command.AppVersion {
+			pin := s.DevelopmentUpgrade
+			if !pin.matches(actor, installed, command.AppID, entry.Version, command.AppVersion) {
+				return zero, ErrAppCenterBinding
+			}
+			var err error
+			developmentHelm, _, err = s.Catalog.ResolveDevelopmentCandidate(ctx, pin.AppID, pin.CandidateVersion, pin.ManifestDigest, pin.PackageDigest, false)
+			if err != nil {
+				return zero, ErrAppCenterRelease
+			}
 		}
 	} else if command.Action == "start" || command.Action == "stop" || command.Action == "restart" || command.Action == "delete" {
 		if installed == nil || installed.StationID != actor.StationID || installed.OrganizationID != actor.OrganizationID || installed.AppID != command.AppID ||
@@ -154,7 +168,11 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 		return zero, ErrAppCenterUnsupported
 	}
 	if s != nil && s.Catalog != nil {
-		if helm, ok := s.Catalog.ResolveHelm(ctx, command.AppID, command.AppVersion); ok {
+		helm := developmentHelm
+		if helm == nil {
+			helm, _ = s.Catalog.ResolveHelm(ctx, command.AppID, command.AppVersion)
+		}
+		if helm != nil {
 			installedVer := ""
 			if installed != nil {
 				installedVer = installed.AppVersion
@@ -162,7 +180,7 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 			catalogVer := command.AppVersion
 			catalogManifest := helm.ManifestDigest
 			catalogPackage := helm.PackageDigest
-			if entry, ok := s.Catalog.Entry(command.AppID); ok && entry.Version != "" {
+			if entry, ok := s.Catalog.Entry(command.AppID); developmentHelm == nil && ok && entry.Version != "" {
 				catalogVer = entry.Version
 				if entry.Helm != nil && entry.Helm.ManifestDigest != "" && entry.Helm.PackageDigest != "" {
 					catalogManifest = entry.Helm.ManifestDigest
@@ -207,6 +225,10 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 				Release, Template string
 			}{
 				"studio.appcenter.admission.v1", policy, catalogManifest, catalogPackage})
+			if developmentHelm != nil {
+				execution.DevelopmentGrant = appcenter.Digest(s.DevelopmentUpgrade)
+				execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.DevelopmentGrant})
+			}
 			if execution.SchemaVersion == 3 {
 				execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.RecoveryBaselineID, execution.RecoveryBaselineDigest})
 			}
@@ -274,7 +296,13 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 		if s.Catalog == nil {
 			return zero, appcenter.ErrUnavailable
 		}
-		allowed, grantErr := s.Catalog.CheckInstallGrant(ctx, command.AppID, command.AppVersion, actor.OrganizationID)
+		var allowed bool
+		var grantErr error
+		if execution.DevelopmentGrant != "" {
+			allowed, grantErr = s.checkDevelopmentUpgrade(ctx, s.DevelopmentUpgrade)
+		} else {
+			allowed, grantErr = s.Catalog.CheckInstallGrant(ctx, command.AppID, command.AppVersion, actor.OrganizationID)
+		}
 		if grantErr != nil {
 			return zero, appcenter.ErrUnavailable
 		}

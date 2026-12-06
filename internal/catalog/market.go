@@ -54,6 +54,7 @@ type marketYAMLItem struct {
 type marketAppVersion struct {
 	AppID   string `json:"appId"`
 	Version string `json:"version"`
+	Status  string `json:"status"`
 	Chart   *struct {
 		OCIRef           string  `json:"ociRef"`
 		Name             string  `json:"name"`
@@ -543,9 +544,44 @@ func (s *Service) ResolveHelm(ctx context.Context, appID, appVersion string) (*H
 		return nil, false
 	}
 	appVer, err := s.fetchMarketVersion(ctx, appID, appVersion)
-	if err != nil || appVer.Chart == nil || appVer.Chart.OCIRef == "" || appVer.Chart.Version == "" ||
-		!digestPattern.MatchString(appVer.Chart.ManifestDigest) || !digestPattern.MatchString(appVer.Chart.PackageDigest) {
+	if err != nil {
 		return nil, false
+	}
+	helm := marketHelm(appID, appVer)
+	return helm, helm != nil
+}
+
+// ResolveDevelopmentCandidate reads only the existing fixed Market version.
+// The caller supplies the operator-approved identities and retains authority.
+func (s *Service) ResolveDevelopmentCandidate(ctx context.Context, appID, target, manifest, pkg string, fresh bool) (*Helm, []Image, error) {
+	if s == nil || s.marketCfg == nil {
+		return nil, nil, errors.New("market candidate source unavailable")
+	}
+	var candidate marketAppVersion
+	var err error
+	if fresh {
+		candidate, err = s.requestMarketVersion(ctx, appID, target)
+	} else {
+		candidate, err = s.fetchMarketVersion(ctx, appID, target)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	helm := marketHelm(appID, candidate)
+	if candidate.AppID != appID || candidate.Version != target || candidate.Status != "verified" ||
+		helm == nil || candidate.Chart.AppVersion == nil || *candidate.Chart.AppVersion != target ||
+		candidate.Chart.Name != appID || helm.OCIRef != "oci://registry.verdantflare.ai/charts/"+appID ||
+		helm.ManifestDigest != manifest || helm.PackageDigest != pkg || helm.PackageSizeBytes <= 0 ||
+		len(candidate.Images) == 0 {
+		return nil, nil, errors.New("development candidate differs from the approved release")
+	}
+	return helm, candidate.Images, nil
+}
+
+func marketHelm(appID string, appVer marketAppVersion) *Helm {
+	if appVer.Chart == nil || appVer.Chart.OCIRef == "" || appVer.Chart.Version == "" ||
+		!digestPattern.MatchString(appVer.Chart.ManifestDigest) || !digestPattern.MatchString(appVer.Chart.PackageDigest) {
+		return nil
 	}
 	chartName := appVer.Chart.Name
 	if chartName == "" {
@@ -561,7 +597,7 @@ func (s *Service) ResolveHelm(ctx context.Context, appID, appVersion string) (*H
 		TargetNamespace:  "verdantflare-app",
 		ReleaseName:      appID,
 		ValuesSource:     defaultValuesSource(appID),
-	}, true
+	}
 }
 
 func verifiedCatalogEntries(entries []Entry) []Entry {

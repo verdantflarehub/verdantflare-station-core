@@ -52,6 +52,14 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 	if fact.Service.Quality != "known" || fact.Service.ObservedAt == nil || fact.Service.ObservedAt.After(now.Add(2*time.Second)) || !now.Before(fact.Service.ObservedAt.Add(15*time.Second)) {
 		return
 	}
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var installation *Installation
+	if fact.Installation != nil && fact.Installation.State == "installed" {
+		v := fact.Installation
+		installation = &Installation{InstallationID: v.InstallationID, Revision: v.Revision, AppID: fact.AppID, AppVersion: v.AppVersion, State: v.State, StationID: actor.StationID, OrganizationID: actor.OrganizationID}
+		s.projectDevelopmentUpgrade(checkCtx, actor, fact, installation)
+	}
 	observedDowngrade := fact.Catalog != nil && fact.Service.WorkloadUID != nil &&
 		fact.Catalog.Deployment.UID == *fact.Service.WorkloadUID &&
 		fact.Catalog.Deployment.ObservedAt.Equal(*fact.Service.ObservedAt) && catalogCandidateDowngradesObservedImage(fact.Catalog)
@@ -60,13 +68,10 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 			return candidate.Kind == "upgrade"
 		})
 	}
-	var installation *Installation
 	var kinds []string
 	version := ""
-	if fact.Installation != nil && fact.Installation.State == "installed" {
-		v := fact.Installation
-		version = v.AppVersion
-		installation = &Installation{InstallationID: v.InstallationID, Revision: v.Revision, AppID: fact.AppID, AppVersion: v.AppVersion, State: v.State, StationID: actor.StationID, OrganizationID: actor.OrganizationID}
+	if installation != nil {
+		version = installation.AppVersion
 		if fact.Service.State == "stopped" {
 			kinds = []string{"start", "delete"}
 		} else if fact.Service.State == "ready" || fact.Service.State == "degraded" || fact.Service.State == "running" || fact.Service.State == "starting" {
@@ -82,8 +87,6 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 	if len(kinds) == 0 {
 		return
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	for _, kind := range kinds {
 		targetVersion := version
 		if kind == "upgrade" && fact.Catalog != nil {
@@ -131,7 +134,7 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 				reason = "APPCENTER_BINDING_CHANGED"
 			}
 		}
-		if kind == "upgrade" && err == nil && reason == "" {
+		if kind == "upgrade" && err == nil && reason == "" && execution.DevelopmentGrant == "" {
 			upgradeSchema = execution.SchemaVersion
 		}
 		for i := range fact.Lifecycle.Candidates {

@@ -141,6 +141,11 @@ func run() int {
 	var appCatalog *catalog.Service
 	marketBaseURL := os.Getenv("STATION_MARKET_BASE_URL")
 	catalogPath := os.Getenv("STATION_CATALOG_FILE")
+	developmentUpgrade, err := operations.ParseDevelopmentUpgrade(os.Getenv("STATION_DEVELOPMENT_UPGRADE"), c.StationID)
+	if err != nil || (developmentUpgrade != nil && marketBaseURL == "") {
+		logger.Error("development_upgrade_configuration_invalid")
+		return 1
+	}
 	if marketBaseURL != "" {
 		loadCtx, stopLoad := context.WithTimeout(ctx, 30*time.Second)
 		var e error
@@ -248,7 +253,8 @@ func run() int {
 	}
 	if path := os.Getenv("STATION_APPCENTER_COMMAND_REGISTRY"); path != "" || appCatalog != nil {
 		ops.AppCenterAdmissionSource = &operations.AppCenterAdmissionSource{Path: path, Catalog: appCatalog, Management: ops.TransitionReleases,
-			Dashboard: &operations.DashboardReleases{Path: os.Getenv("STATION_APPCENTER_DASHBOARD_RELEASE_REGISTRY")}, Runtime: ops.AppCenterRuntime}
+			Dashboard: &operations.DashboardReleases{Path: os.Getenv("STATION_APPCENTER_DASHBOARD_RELEASE_REGISTRY")}, Runtime: ops.AppCenterRuntime,
+			DevelopmentUpgrade: developmentUpgrade}
 	}
 	transitionRuntime, err := operations.NewHTTPTransitionRuntime(os.Getenv("STATION_APP_TRANSITION_RUNTIME_ORIGIN"), os.Getenv("STATION_APP_TRANSITION_CONTROL_TOKEN"))
 	if err != nil {
