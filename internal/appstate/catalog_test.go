@@ -185,3 +185,51 @@ func TestMemoryCatalogQuarantinesUnboundAndInstanceResources(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryCatalogMatchesBoundWorkloadByAppID(t *testing.T) {
+	m, s, b, o, _ := memoryFixture(t, false)
+	o.Metadata = metadataFixture()
+	e := catalogEntry(o)
+	// Simulate a new app whose Chart deploys a suffixed workload name while
+	// Market catalog falls back to defaultWorkloadName(appID) == appID.
+	e.WorkloadName = e.AppID
+	o.Name = e.AppID + "-mcp-server"
+	memoryFull(t, s, o)
+
+	items, views, err := m.catalogSnapshot(b.OrganizationID, []catalog.Entry{e}, []Binding{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !items[0].Registered {
+		t.Fatalf("expected single registered item without orphan observation, got %d items", len(items))
+	}
+	if items[0].WorkloadName != e.WorkloadName {
+		t.Fatalf("trusted catalog metadata WorkloadName mutated: got %q want %q", items[0].WorkloadName, e.WorkloadName)
+	}
+	if items[0].Deployment.UID != o.UID || items[0].Deployment.State != "ready" {
+		t.Fatalf("bound workload observation not attached: uid=%q state=%q", items[0].Deployment.UID, items[0].Deployment.State)
+	}
+	if items[0].Deployment.Ownership["station.verdantflare.com/template-hash"] != o.Metadata.TemplateHash {
+		t.Fatalf("template-hash ownership missing: got %q", items[0].Deployment.Ownership["station.verdantflare.com/template-hash"])
+	}
+	if views[b.InstallationID].Resource == nil || views[b.InstallationID].Resource.UID != o.UID {
+		t.Fatalf("installation view missing bound resource")
+	}
+
+	// Foreign organization must never inherit this binding.
+	foreignItems, foreignViews, err := m.catalogSnapshot(uuid.NewString(), []catalog.Entry{e}, []Binding{b})
+	if err != nil || len(foreignItems) != 1 || len(foreignViews) != 0 || foreignItems[0].Deployment.UID != "" {
+		t.Fatalf("foreign organization observed bound workload: err=%v len=%d uid=%q", err, len(foreignItems), foreignItems[0].Deployment.UID)
+	}
+
+	// Ambiguous multiple installations for the same app must not guess a binding.
+	other := b
+	other.InstallationID = uuid.NewString()
+	ambiguousItems, _, err := m.catalogSnapshot(b.OrganizationID, []catalog.Entry{e}, []Binding{b, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ambiguousItems[0].Registered && ambiguousItems[0].Deployment.UID != "" {
+		t.Fatalf("ambiguous bindings attached workload to registered entry: uid=%q", ambiguousItems[0].Deployment.UID)
+	}
+}

@@ -41,12 +41,14 @@ func (m *Memory) catalogSnapshot(organization string, entries []catalog.Entry, b
 func (m *Memory) catalogSnapshotLocked(organization string, entries []catalog.Entry, bindings []Binding, snapshot memorySnapshot) ([]catalog.SnapshotItem, map[string]MemoryView, error) {
 	views := map[string]MemoryView{}
 	locations := map[string]MemoryView{}
+	appBindings := map[string][]MemoryView{}
 	for _, b := range bindings {
 		if b.OrganizationID != organization {
 			continue
 		}
 		v := snapshot.installations[b.InstallationID]
 		views[b.InstallationID] = v
+		appBindings[b.AppID] = append(appBindings[b.AppID], v)
 		if v.Resource != nil {
 			locations[v.Resource.Namespace+"/"+v.Resource.Name] = v
 		}
@@ -61,6 +63,9 @@ func (m *Memory) catalogSnapshotLocked(organization string, entries []catalog.En
 		if v, ok := locations[key]; ok && v.Resource.AppID == e.AppID {
 			obs = catalogObservation(v)
 			used[key] = true
+		} else if bound := appBindings[e.AppID]; len(bound) == 1 && bound[0].Resource != nil && bound[0].Resource.AppID == e.AppID {
+			obs = catalogObservation(bound[0])
+			used[bound[0].Resource.Namespace+"/"+bound[0].Resource.Name] = true
 		} else if v, ok := snapshot.legacy[organization][e.AppID]; ok {
 			obs = catalogObservation(v)
 			// Historical observation visibility does not create ownership.
