@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/releasebinding"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
@@ -24,7 +25,8 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	defer tx.Rollback(context.Background())
 	in := &pb.AppRequest{}
 	var bindingRaw []byte
-	err = tx.QueryRow(ctx, `SELECT operation_id::text,request_id,user_id::text,organization_id::text,station_id::text,app_id,app_version,action,expected_workload_uid,(SELECT binding FROM station.preinstalled_operation_bindings b WHERE b.operation_id=station.app_operations.operation_id),COALESCE(installation_id::text,'') FROM station.app_operations WHERE station_id=$1 AND status IN ('accepted','running') ORDER BY updated_at,operation_id LIMIT 1 FOR UPDATE SKIP LOCKED`, s.StationID).Scan(&in.OperationId, &in.RequestId, &in.UserId, &in.OrganizationId, &in.StationId, &in.AppId, &in.AppVersion, &in.Action, &in.ExpectedWorkloadUid, &bindingRaw, &in.InstallationId)
+	var currentPhase string
+	err = tx.QueryRow(ctx, `SELECT operation_id::text,request_id,user_id::text,organization_id::text,station_id::text,app_id,app_version,action,phase,expected_workload_uid,(SELECT binding FROM station.preinstalled_operation_bindings b WHERE b.operation_id=station.app_operations.operation_id),COALESCE(installation_id::text,'') FROM station.app_operations WHERE station_id=$1 AND status IN ('accepted','running') ORDER BY updated_at,operation_id LIMIT 1 FOR UPDATE SKIP LOCKED`, s.StationID).Scan(&in.OperationId, &in.RequestId, &in.UserId, &in.OrganizationId, &in.StationId, &in.AppId, &in.AppVersion, &in.Action, &currentPhase, &in.ExpectedWorkloadUid, &bindingRaw, &in.InstallationId)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -62,30 +64,38 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 		}
 		in.PreinstalledRelease = &pb.PreinstalledRelease{ReleaseRef: binding.ReleaseRef, PackageDigest: binding.PackageDigest, ChartDigest: binding.ChartDigest, TemplateDigest: binding.TemplateDigest}
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
 	var progress *pb.AppProgress
 	var callErr error
-	if constrained {
-		progress, callErr = s.AppCenterRuntime.ReconcileBound(callCtx, bound)
+	if operationTimedOut(in.OperationId, in.Action, time.Now().UTC()) {
+		progress = timeoutFailureProgress(in.OperationId, currentPhase)
 	} else {
-		progress, callErr = client.Reconcile(callCtx, in)
-	}
-	if callErr != nil {
-		switch status.Code(callErr) {
-		case codes.InvalidArgument, codes.PermissionDenied, codes.AlreadyExists, codes.FailedPrecondition:
-			code := "INVALID_ARGUMENT"
-			message := "Runtime rejected the command or execution template; check registered application version"
-			if status.Code(callErr) == codes.AlreadyExists {
-				code = "CONFLICT"
+		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		if constrained {
+			progress, callErr = s.AppCenterRuntime.ReconcileBound(callCtx, bound)
+		} else {
+			progress, callErr = client.Reconcile(callCtx, in)
+		}
+		if callErr != nil {
+			switch status.Code(callErr) {
+			case codes.InvalidArgument, codes.PermissionDenied, codes.AlreadyExists, codes.FailedPrecondition:
+				code := "INVALID_ARGUMENT"
+				message := "Runtime rejected the command or execution template; check registered application version"
+				if status.Code(callErr) == codes.AlreadyExists {
+					code = "CONFLICT"
+				}
+				if status.Code(callErr) == codes.PermissionDenied {
+					code = "PERMISSION_DENIED"
+				}
+				progress = &pb.AppProgress{OperationId: in.OperationId, Status: "failed", Phase: "checking", ErrorCode: code, ErrorMessage: message}
+			default:
+				if operationTimedOut(in.OperationId, in.Action, time.Now().UTC()) {
+					progress = timeoutFailureProgress(in.OperationId, currentPhase)
+				} else {
+					// Touch only scheduling time so one offline/slow app cannot starve the queue.
+					return postponeDispatch(ctx, tx, in.OperationId, callErr)
+				}
 			}
-			if status.Code(callErr) == codes.PermissionDenied {
-				code = "PERMISSION_DENIED"
-			}
-			progress = &pb.AppProgress{OperationId: in.OperationId, Status: "failed", Phase: "checking", ErrorCode: code, ErrorMessage: message}
-		default:
-			// Touch only scheduling time so one offline/slow app cannot starve the queue.
-			return postponeDispatch(ctx, tx, in.OperationId, callErr)
 		}
 	}
 	progress = normalizeRuntimeProgress(progress)
@@ -100,6 +110,48 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 		return true, err
 	}
 	return true, tx.Commit(ctx)
+}
+
+func operationDeadline(action string) time.Duration {
+	switch action {
+	case "stop":
+		return 60 * time.Second
+	case "delete":
+		return 120 * time.Second
+	case "start", "restart":
+		return 180 * time.Second
+	default:
+		return 30 * time.Minute
+	}
+}
+
+func operationTimedOut(operationID, action string, now time.Time) bool {
+	id, err := uuid.Parse(operationID)
+	if err != nil || id.Version() != 7 {
+		return false
+	}
+	sec, nsec := id.Time().UnixTime()
+	created := time.Unix(sec, nsec).UTC()
+	return now.Sub(created) > operationDeadline(action)
+}
+
+func safeFailurePhase(phase string) string {
+	switch phase {
+	case "checking", "downloading", "verifying", "installing", "starting", "warming", "stopping", "deleting":
+		return phase
+	default:
+		return "checking"
+	}
+}
+
+func timeoutFailureProgress(operationID, currentPhase string) *pb.AppProgress {
+	return &pb.AppProgress{
+		OperationId:  operationID,
+		Status:       "failed",
+		Phase:        safeFailurePhase(currentPhase),
+		ErrorCode:    "SERVICE_UNAVAILABLE",
+		ErrorMessage: "operation timed out waiting for runtime completion",
+	}
 }
 
 func postponeDispatch(ctx context.Context, tx pgx.Tx, id string, pending error) (bool, error) {

@@ -164,6 +164,9 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 			return o, e
 		}
 	}
+	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,21))`, s.StationID+":"+c.AppID); e != nil {
+		return o, e
+	}
 	var busy bool
 	e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM station.app_operations WHERE station_id=$1 AND app_id=$2 AND status IN ('accepted','running')) OR EXISTS(SELECT 1 FROM station.app_installation_transitions WHERE station_id=$1 AND app_id=$2 AND status NOT IN ('succeeded','failed'))`, s.StationID, c.AppID).Scan(&busy)
 	if e != nil {

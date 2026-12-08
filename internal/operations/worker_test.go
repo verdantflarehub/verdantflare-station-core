@@ -146,3 +146,28 @@ func TestLegacyHelmFailureTerminalReplay(t *testing.T) {
 		t.Fatal("malformed running progress accepted")
 	}
 }
+
+func TestOperationDeadlineAndTimeout(t *testing.T) {
+	if operationDeadline("stop") != 60*time.Second || operationDeadline("delete") != 120*time.Second || operationDeadline("start") != 180*time.Second || operationDeadline("restart") != 180*time.Second || operationDeadline("install") != 30*time.Minute || operationDeadline("upgrade") != 30*time.Minute {
+		t.Fatal("unexpected operation deadline")
+	}
+	id := uuid.Must(uuid.NewV7())
+	sec, nsec := id.Time().UnixTime()
+	created := time.Unix(sec, nsec).UTC()
+	if operationTimedOut(id.String(), "start", created.Add(179*time.Second)) {
+		t.Fatal("start operation timed out early")
+	}
+	if !operationTimedOut(id.String(), "start", created.Add(181*time.Second)) {
+		t.Fatal("start operation did not time out after deadline")
+	}
+	if !operationTimedOut(id.String(), "stop", created.Add(61*time.Second)) {
+		t.Fatal("stop operation did not time out after deadline")
+	}
+	if operationTimedOut(uuid.NewString(), "start", created.Add(24*time.Hour)) {
+		t.Fatal("non-v7 uuid should not trigger deadline timeout")
+	}
+	p := timeoutFailureProgress(id.String(), "completed")
+	if !validProgress(p) || p.Phase != "checking" || p.ErrorCode != "SERVICE_UNAVAILABLE" {
+		t.Fatalf("unexpected timeout failure progress: %+v", p)
+	}
+}
