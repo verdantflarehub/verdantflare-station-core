@@ -125,7 +125,7 @@ func TestAppCenterV2ContractFixtures(t *testing.T) {
 
 func TestProjectCardV2StatesAndRules(t *testing.T) {
 	baseDisplay := DisplayV2{
-		Name: "ImageSR", Description: "Super Resolution", GroupID: "image", PublisherID: "verdantflare", Quality: "known",
+		Name: "ImageSR", Description: "Super Resolution", GroupID: "image", PublisherID: "verdantflare",
 	}
 
 	// Single transient probe failure must NOT flip running -> abnormal.

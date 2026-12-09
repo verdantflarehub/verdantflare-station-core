@@ -69,7 +69,7 @@ func TestLegacyDatabaseConsistentStateFactsAndScopedHints(t *testing.T) {
 		t.Fatal("facts and independent state diverged", err)
 	}
 	facts, err := appcenter.BuildState(u, "fixture", *now, items, nil, nil, map[string]appcenter.Service{})
-	if err != nil || len(facts.Items) != 1 || facts.Items[0].CardKey != b.ObservationKey || facts.Items[0].Installation != nil || facts.Items[0].Origin != "observation" || len(facts.Items[0].Lifecycle.Candidates) != 0 {
+	if err != nil || len(facts.Items) != 1 || facts.Items[0].CardKey != b.ObservationKey || facts.Items[0].Installation != nil || len(facts.Items[0].Lifecycle.Candidates) != 0 {
 		t.Fatal("legacy output changed identity or management permissions", err)
 	}
 	if snapshot(t, s, foreign, "").Items[0].Runtime.State != "unknown" {

@@ -96,12 +96,12 @@ func TestDevelopmentUpgradeProjectionAndAdmission(t *testing.T) {
 	entry, _ := cat.Entry(installed.AppID)
 	now := time.Now()
 	fact := appcenter.Fact{
-		AppID: installed.AppID, Origin: "installation", InstallationQuality: "known",
+		CardKey: "installation:" + installed.InstallationID, AppID: installed.AppID,
 		Installation: &appcenter.Installation{
 			InstallationID: installed.InstallationID, Revision: installed.Revision, AppVersion: installed.AppVersion, State: installed.State,
 		},
-		Operation: appcenter.Operation{Quality: "known"},
-		Service:   appcenter.Service{State: "ready", Quality: "known", WorkloadUID: &runtime.uid, ObservedAt: &now},
+		Operation: appcenter.Operation{},
+		Service:   appcenter.Service{State: "ready", WorkloadUID: &runtime.uid, ObservedAt: &now},
 		Catalog: &catalog.Item{Entry: entry, Deployment: catalog.Observation{
 			UID: runtime.uid, ObservedAt: now, Images: []catalog.Image{{Component: "server", Image: image}},
 			Ownership: map[string]string{"station.verdantflare.com/template-hash": strings.Repeat("b", 64)},

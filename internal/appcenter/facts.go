@@ -27,12 +27,12 @@ type Scope struct {
 }
 type SourceStatus struct {
 	Source     string     `json:"source"`
-	Quality    string     `json:"quality"`
 	Revision   *string    `json:"revision"`
 	ObservedAt *time.Time `json:"observedAt"`
 	ReasonCode *string    `json:"reasonCode"`
 }
 type Installation struct {
+	DesiredState    string  `json:"desiredState,omitempty"`
 	InstallationID  string  `json:"installationId"`
 	Revision        int64   `json:"revision"`
 	AppVersion      string  `json:"appVersion"`
@@ -46,7 +46,6 @@ type Record struct {
 	Installation
 }
 type Service struct {
-	Quality        string     `json:"quality"`
 	State          string     `json:"state"`
 	ObservedAt     *time.Time `json:"observedAt"`
 	ReasonCode     *string    `json:"reasonCode"`
@@ -54,12 +53,9 @@ type Service struct {
 	WorkloadUID    *string    `json:"workloadUID"`
 }
 type Operation struct {
-	Quality     string     `json:"quality"`
-	Blocking    bool       `json:"blocking"`
 	OperationID *string    `json:"operationId"`
 	Protocol    *string    `json:"protocol"`
 	Status      *string    `json:"status"`
-	Phase       *string    `json:"phase"`
 	CanRead     bool       `json:"canRead"`
 	UpdatedAt   *time.Time `json:"updatedAt"`
 }
@@ -67,8 +63,8 @@ type Operation struct {
 // OperationRecord must not be marshaled. Only the original actor may receive
 // its identity/status; others learn only that conflicting changes are blocked.
 type OperationRecord struct {
-	AppID, OperationID, UserID, OrganizationID, Protocol, Status, Phase string
-	UpdatedAt                                                           time.Time
+	AppID, OperationID, UserID, OrganizationID, Protocol, Status string
+	UpdatedAt                                                    time.Time
 }
 type Candidate struct {
 	Kind                string  `json:"kind"`
@@ -110,18 +106,16 @@ type Lifecycle struct {
 	Candidates     []Candidate `json:"candidates"`
 }
 type Fact struct {
-	CardKey             string                    `json:"cardKey"`
-	AppID               string                    `json:"appId"`
-	Origin              string                    `json:"origin"`
-	Catalog             *catalog.Item             `json:"catalog"`
-	Installation        *Installation             `json:"installation"`
-	InstallationQuality string                    `json:"installationQuality"`
-	Service             Service                   `json:"service"`
-	Operation           Operation                 `json:"operation"`
-	Lifecycle           Lifecycle                 `json:"lifecycle"`
-	StudioSource        string                    `json:"studioSource,omitempty"`
-	StudioReasonCode    *string                   `json:"studioReasonCode,omitempty"`
-	Studio              *catalog.AppVersionStudio `json:"studio,omitempty"`
+	CardKey          string                    `json:"cardKey"`
+	AppID            string                    `json:"appId"`
+	Catalog          *catalog.Item             `json:"catalog"`
+	Installation     *Installation             `json:"installation"`
+	Service          Service                   `json:"service"`
+	Operation        Operation                 `json:"operation"`
+	Lifecycle        Lifecycle                 `json:"lifecycle"`
+	StudioSource     string                    `json:"studioSource,omitempty"`
+	StudioReasonCode *string                   `json:"studioReasonCode,omitempty"`
+	Studio           *catalog.AppVersionStudio `json:"studio,omitempty"`
 }
 type Facts struct {
 	SchemaVersion int            `json:"schemaVersion"`
@@ -160,27 +154,47 @@ func ActorScope(user identity.IdentityContext) Scope {
 func canRead(user identity.IdentityContext) bool {
 	return user.UserID != "" && user.OrganizationID != "" && user.StationID != "" && slices.Contains(user.Roles, "admin") && slices.Contains(user.Scopes, "app:read")
 }
-func noService(reason string) Service {
-	return Service{Quality: "unknown", State: "unknown", ReasonCode: Text(reason)}
+func IsConflictReason(code *string) bool {
+	return code != nil && slices.Contains([]string{
+		"WORKLOAD_BINDING_CONFLICT",
+		"MULTIPLE_WORKLOAD_BINDINGS",
+		"MULTIPLE_INSTALLATIONS",
+		"FOREIGN_WORKLOAD",
+		"OPERATION_CONFLICT",
+		"BINDING_CONFLICT",
+	}, *code)
 }
-func idle() Operation { return Operation{Quality: "known"} }
+
+func IsOperationActive(op Operation, candidates []Candidate) bool {
+	if op.CanRead && op.Status != nil && *op.Status != "succeeded" && *op.Status != "failed" {
+		return true
+	}
+	return len(candidates) > 0 && slices.ContainsFunc(candidates, func(c Candidate) bool {
+		return !c.Enabled && c.ReasonCode != nil && *c.ReasonCode == "OPERATION_IN_PROGRESS"
+	})
+}
+
+func noService(reason string) Service {
+	return Service{State: "unknown", ReasonCode: Text(reason)}
+}
+func idle() Operation { return Operation{} }
 func observation(item catalog.Item) Service {
 	d := item.Deployment
-	quality, state := "known", d.State
+	state := d.State
 	if state == "not_installed" {
 		state = "absent"
 	}
 	if state == "unknown" || !slices.Contains([]string{"absent", "ready", "stopped", "starting", "stopping", "degraded"}, state) {
-		quality, state = "unknown", "unknown"
+		state = "unknown"
 	}
 	var at *time.Time
 	if !d.ObservedAt.IsZero() {
 		v := d.ObservedAt
 		at = &v
 	} else {
-		quality, state = "unknown", "unknown"
+		state = "unknown"
 	}
-	return Service{quality, state, at, Text(d.Reason), Text(observationKey(item)), Text(d.UID)}
+	return Service{state, at, Text(d.Reason), Text(observationKey(item)), Text(d.UID)}
 }
 func observationKey(item catalog.Item) string {
 	if item.Deployment.UID == "" {
@@ -192,7 +206,7 @@ func scopedItem(item catalog.Item, user identity.IdentityContext) catalog.Item {
 	item.ProjectManagement(user.StationID, user.OrganizationID)
 	return item
 }
-func opFor(app string, records []OperationRecord, user identity.IdentityContext) Operation {
+func opFor(app string, records []OperationRecord, user identity.IdentityContext) (Operation, bool, bool) {
 	var active, terminal *OperationRecord
 	for _, r := range records {
 		if r.AppID != app {
@@ -200,7 +214,7 @@ func opFor(app string, records []OperationRecord, user identity.IdentityContext)
 		}
 		if r.Status != "succeeded" && r.Status != "failed" {
 			if active != nil {
-				return Operation{Quality: "conflict", Blocking: true}
+				return Operation{}, true, true
 			}
 			copy := r
 			active = &copy
@@ -212,20 +226,20 @@ func opFor(app string, records []OperationRecord, user identity.IdentityContext)
 	}
 	result := idle()
 	r := terminal
+	hasActive := false
 	if active != nil {
 		r = active
-		result.Blocking = true
+		hasActive = true
 	}
 	if r != nil && r.UserID == user.UserID && r.OrganizationID == user.OrganizationID {
 		result.OperationID = Text(r.OperationID)
 		result.Protocol = Text(r.Protocol)
 		result.Status = Text(r.Status)
-		result.Phase = Text(r.Phase)
 		result.CanRead = true
 		at := r.UpdatedAt.UTC()
 		result.UpdatedAt = &at
 	}
-	return result
+	return result, hasActive, false
 }
 
 // Registered catalog metadata is public, but the observed object may belong to
@@ -274,6 +288,8 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 		ids[r.InstallationID] = true
 		installedApps[r.AppID]++
 	}
+	activeApps := map[string]bool{}
+	conflictApps := map[string]bool{}
 	for _, r := range installations {
 		if r.State == "removed" {
 			continue
@@ -282,7 +298,14 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 		// lastOperationId in an installation is not proof of permission to read
 		// that operation. The scoped operation projection owns that decision.
 		install.LastOperationID = nil
-		item := Fact{CardKey: "installation:" + r.InstallationID, AppID: r.AppID, Origin: "installation", Installation: &install, InstallationQuality: "known", Service: noService("WORKLOAD_BINDING_MISSING"), Operation: opFor(r.AppID, operations, user)}
+		op, hasActive, opConflict := opFor(r.AppID, operations, user)
+		if hasActive {
+			activeApps[r.AppID] = true
+		}
+		if opConflict {
+			conflictApps[r.AppID] = true
+		}
+		item := Fact{CardKey: "installation:" + r.InstallationID, AppID: r.AppID, Installation: &install, Service: noService("WORKLOAD_BINDING_MISSING"), Operation: op}
 		matches := 0
 		for index, source := range catalogItems {
 			if source.AppID != r.AppID {
@@ -303,13 +326,13 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 			// app-version annotation. The database owns the installed version;
 			// this observation does not prove a release is safe to execute.
 			if candidate.Deployment.ManagementStatus != "managed" {
-				item.Service = Service{Quality: "conflict", State: "unknown", ReasonCode: Text("WORKLOAD_BINDING_CONFLICT")}
+				item.Service = Service{State: "unknown", ReasonCode: Text("WORKLOAD_BINDING_CONFLICT")}
 				continue
 			}
 			item.Service = observation(candidate)
 		}
 		if matches > 1 {
-			item.Service = Service{Quality: "conflict", State: "unknown", ReasonCode: Text("MULTIPLE_WORKLOAD_BINDINGS")}
+			item.Service = Service{State: "unknown", ReasonCode: Text("MULTIPLE_WORKLOAD_BINDINGS")}
 		}
 		if states != nil {
 			item.Service = noService("NOT_SYNCED")
@@ -318,9 +341,13 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 			}
 		}
 		if installedApps[r.AppID] > 1 {
-			item.InstallationQuality = "conflict"
-			item.Service.Quality = "conflict"
+			item.Service.State = "unknown"
 			item.Service.ReasonCode = Text("MULTIPLE_INSTALLATIONS")
+			conflictApps[r.AppID] = true
+		}
+		if opConflict {
+			item.Service.State = "unknown"
+			item.Service.ReasonCode = Text("OPERATION_CONFLICT")
 		}
 		if item.Operation.CanRead && item.Operation.OperationID != nil && *item.Operation.OperationID == r.LastOperationIDValue() {
 			item.Installation.LastOperationID = item.Operation.OperationID
@@ -344,7 +371,14 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 				continue
 			}
 		}
-		fact := Fact{CardKey: "catalog:" + item.AppID, AppID: item.AppID, Origin: "catalog", Catalog: &item, InstallationQuality: "known", Service: observation(item), Operation: opFor(item.AppID, operations, user)}
+		op, hasActive, opConflict := opFor(item.AppID, operations, user)
+		if hasActive {
+			activeApps[item.AppID] = true
+		}
+		if opConflict {
+			conflictApps[item.AppID] = true
+		}
+		fact := Fact{CardKey: "catalog:" + item.AppID, AppID: item.AppID, Catalog: &item, Service: observation(item), Operation: op}
 		if !source.Registered {
 			// Dynamic discovery cannot supply trusted release metadata. Its
 			// labels may be stale or have no version at all.
@@ -352,10 +386,9 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 		}
 		if item.Deployment.ManagementStatus == "foreign" {
 			item = publicCatalog(item)
-			fact.Service = Service{Quality: "conflict", State: "unknown", ReasonCode: Text("FOREIGN_WORKLOAD")}
+			fact.Service = Service{State: "unknown", ReasonCode: Text("FOREIGN_WORKLOAD")}
 		} else if item.Deployment.UID != "" {
 			fact.CardKey = observationKey(item)
-			fact.Origin = "observation"
 		} else {
 			if !source.Registered {
 				continue
@@ -364,6 +397,10 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 				return empty, ErrConflict
 			}
 			seenCatalog[item.AppID] = true
+		}
+		if opConflict {
+			fact.Service.State = "unknown"
+			fact.Service.ReasonCode = Text("OPERATION_CONFLICT")
 		}
 		f.Items = append(f.Items, fact)
 	}
@@ -385,11 +422,14 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 		if !slices.Contains(user.Scopes, "app:manage") {
 			reason = "PERMISSION_DENIED"
 		}
-		if item.Operation.Blocking {
+		if activeApps[item.AppID] {
 			reason = "OPERATION_IN_PROGRESS"
 		}
+		if conflictApps[item.AppID] || IsConflictReason(item.Service.ReasonCode) {
+			reason = "BINDING_CONFLICT"
+		}
 		item.Lifecycle = Lifecycle{PolicyRevision: Digest("appcenter-constrained-commands-pending-v1"), Candidates: []Candidate{}}
-		if version == "" || item.Origin == "observation" {
+		if version == "" || (item.Installation == nil && len(item.CardKey) >= 4 && item.CardKey[:4] == "obs:") {
 			continue
 		}
 		for _, kind := range []string{"install", "start", "stop", "restart", "delete"} {
@@ -401,19 +441,17 @@ func buildFacts(user identity.IdentityContext, request string, now time.Time, ca
 	}
 	sort.Slice(f.Items, func(i, j int) bool { return f.Items[i].CardKey < f.Items[j].CardKey })
 	for _, name := range []string{"catalog", "installations", "observations", "operations"} {
-		quality := "known"
 		var reason *string
 		if name == "observations" {
 			for _, item := range f.Items {
-				if item.Service.Quality != "known" {
-					quality = "unknown"
+				if item.Service.State == "unknown" || IsConflictReason(item.Service.ReasonCode) {
 					reason = Text("OBSERVATIONS_PARTIAL")
 					break
 				}
 			}
 		}
 		at := f.GeneratedAt
-		f.Sources = append(f.Sources, SourceStatus{Source: name, Quality: quality, ObservedAt: &at, ReasonCode: reason})
+		f.Sources = append(f.Sources, SourceStatus{Source: name, ObservedAt: &at, ReasonCode: reason})
 	}
 	f.RecomputeRevision()
 	return f, nil

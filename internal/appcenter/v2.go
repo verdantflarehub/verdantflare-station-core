@@ -28,7 +28,6 @@ type DisplayV2 struct {
 	PublisherID  string   `json:"publisherId"`
 	IconRef      *string  `json:"iconRef"`
 	ResourceTags []string `json:"resourceTags"`
-	Quality      string   `json:"quality"`
 }
 
 type ProgressV2 struct {
@@ -247,37 +246,34 @@ func ValidateCardV2Semantics(c CardV2) error {
 
 // CardV2Input carries authoritative Core facts for projecting one v2 card.
 type CardV2Input struct {
-	CardKey                string
-	AppID                  string
-	Display                DisplayV2
-	Installed              bool
-	InstallationState      string // pending, installed, failed, removed
-	InstalledVersion       string
-	CandidateVersion       string
-	DesiredState           string // running, stopped
-	HasActiveOperation     bool
-	ActiveOp               *ProgressV2
-	LastOp                 *LastOperationV2
-	ProbeHealthy           bool
-	ConsecutiveProbeFails  int
-	BindingConflict        bool
-	UpgradeFailed          bool
-	StopFailed             bool
-	StartTimedOut          bool
-	CanManage              bool
-	IsModelApp             bool
-	StopGateEnabled        bool
-	SupportsPurgeData      bool
-	ForceUpgradeRequired   bool
+	CardKey               string
+	AppID                 string
+	Display               DisplayV2
+	Installed             bool
+	InstallationState     string // pending, installed, failed, removed
+	InstalledVersion      string
+	CandidateVersion      string
+	DesiredState          string // running, stopped
+	HasActiveOperation    bool
+	ActiveOp              *ProgressV2
+	LastOp                *LastOperationV2
+	ProbeHealthy          bool
+	ConsecutiveProbeFails int
+	BindingConflict       bool
+	UpgradeFailed         bool
+	StopFailed            bool
+	StartTimedOut         bool
+	CanManage             bool
+	IsModelApp            bool
+	StopGateEnabled       bool
+	SupportsPurgeData     bool
+	ForceUpgradeRequired  bool
 }
 
 // ProjectCardV2 deterministically projects a v2 card from Core facts.
 func ProjectCardV2(in CardV2Input) CardV2 {
 	if in.Display.ResourceTags == nil {
 		in.Display.ResourceTags = []string{}
-	}
-	if in.Display.Quality == "" {
-		in.Display.Quality = "known"
 	}
 
 	var installedVer *string

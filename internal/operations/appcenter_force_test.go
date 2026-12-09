@@ -21,7 +21,7 @@ func forceFixture() (identity.IdentityContext, appcenter.Fact, forceBasis) {
 		Roles: []string{"admin"}, Scopes: []string{"app:read", "app:manage"}}
 	installation := uuid.Must(uuid.NewV7()).String()
 	digest, uid := "sha256:"+strings.Repeat("a", 64), uuid.NewString()
-	fact := appcenter.Fact{AppID: "higgsfield", Origin: "installation", InstallationQuality: "known",
+	fact := appcenter.Fact{CardKey: "installation:" + installation, AppID: "higgsfield",
 		Installation: &appcenter.Installation{InstallationID: installation, Revision: 4, AppVersion: "0.5.21", State: "installed"},
 		Lifecycle: appcenter.Lifecycle{Candidates: []appcenter.Candidate{
 			{Kind: "stop", Enabled: true, AppVersion: "0.5.21", ReleaseDigest: &digest, ExpectedWorkloadUID: &uid},

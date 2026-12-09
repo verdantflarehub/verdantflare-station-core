@@ -26,9 +26,9 @@ func TestAppCenterCandidatesUseLocalEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			kind := "start"
-			fact := appcenter.Fact{AppID: installed.AppID, Origin: "installation", InstallationQuality: "known",
+			fact := appcenter.Fact{CardKey: "installation:" + installed.InstallationID, AppID: installed.AppID,
 				Installation: &appcenter.Installation{InstallationID: installed.InstallationID, Revision: installed.Revision, AppVersion: installed.AppVersion, State: "installed"},
-				Service:      appcenter.Service{State: "stopped", Quality: "known", ObservedAt: &now, WorkloadUID: &runtime.uid}, Operation: appcenter.Operation{Quality: "known"},
+				Service:      appcenter.Service{State: "stopped", ObservedAt: &now, WorkloadUID: &runtime.uid}, Operation: appcenter.Operation{},
 				Catalog: &catalog.Item{Entry: catalog.Entry{Version: installed.AppVersion, Namespace: "apps", WorkloadName: installed.AppID}, Deployment: catalog.Observation{UID: runtime.uid, Ownership: map[string]string{"station.verdantflare.com/template-hash": strings.TrimPrefix(execution.TemplateDigest, "sha256:")}}}}
 			want := false
 			switch variant {
@@ -44,7 +44,7 @@ func TestAppCenterCandidatesUseLocalEvidence(t *testing.T) {
 				kind, fact.Service.State = "stop", "degraded"
 				want = true
 			case "install":
-				kind, fact.Origin, fact.Installation, fact.Service.State, fact.Service.WorkloadUID = "install", "catalog", nil, "absent", nil
+				kind, fact.CardKey, fact.Installation, fact.Service.State, fact.Service.WorkloadUID = "install", "catalog:"+installed.AppID, nil, "absent", nil
 				want = true
 			case "runtime-offline":
 				runtime.err = errors.New("offline")
@@ -59,7 +59,7 @@ func TestAppCenterCandidatesUseLocalEvidence(t *testing.T) {
 				at := now.Add(-15 * time.Second)
 				fact.Service.ObservedAt = &at
 			case "blocking":
-				fact.Operation.Blocking = true
+				fact.Operation = appcenter.Operation{CanRead: true, Status: appcenter.Text("running")}
 			case "policy-withdrawn":
 				writeCommandPolicies(t, s, false, []AppCenterReleasePolicy{policy})
 			case "runtime-unconfigured":
@@ -100,10 +100,10 @@ func TestAppCenterDiscardsUpgradeBelowObservedImage(t *testing.T) {
 			if test.staleObservation {
 				observedAt = now.Add(-time.Second)
 			}
-			fact := appcenter.Fact{AppID: installed.AppID, Origin: "installation", InstallationQuality: "known",
+			fact := appcenter.Fact{CardKey: "installation:" + installed.InstallationID, AppID: installed.AppID,
 				Installation: &appcenter.Installation{InstallationID: installed.InstallationID, AppVersion: "0.3.12", State: "installed"},
-				Operation:    appcenter.Operation{Quality: "known"},
-				Service:      appcenter.Service{State: "ready", Quality: "known", ObservedAt: &now, WorkloadUID: &runtime.uid},
+				Operation:    appcenter.Operation{},
+				Service:      appcenter.Service{State: "ready", ObservedAt: &now, WorkloadUID: &runtime.uid},
 				Catalog: &catalog.Item{Entry: catalog.Entry{Version: "0.3.13", Helm: &catalog.Helm{}, Images: []catalog.Image{target}},
 					Deployment: catalog.Observation{UID: test.uid, ObservedAt: observedAt, Images: []catalog.Image{{Component: target.Component, Image: test.image}}}},
 				Lifecycle: appcenter.Lifecycle{Candidates: []appcenter.Candidate{{Kind: "upgrade", AppVersion: "0.3.13"}, {Kind: "stop", AppVersion: "0.3.12"}}},

@@ -96,7 +96,7 @@ func TestLegacyObservationSharedProjectionAndIsolation(t *testing.T) {
 	}
 	u := identity.IdentityContext{UserID: uuid.NewString(), OrganizationID: b.OrganizationID, StationID: m.station, Roles: []string{"admin"}, Scopes: []string{"app:read", "app:manage"}}
 	facts, err := appcenter.BuildState(u, "fixture", *now, items, nil, nil, map[string]appcenter.Service{})
-	if err != nil || len(facts.Items) != 1 || facts.Items[0].Origin != "observation" || facts.Items[0].Installation != nil || facts.Items[0].CardKey != b.ObservationKey || len(facts.Items[0].Lifecycle.Candidates) != 0 {
+	if err != nil || len(facts.Items) != 1 || facts.Items[0].Installation != nil || facts.Items[0].CardKey != b.ObservationKey || len(facts.Items[0].Lifecycle.Candidates) != 0 {
 		t.Fatal("legacy projection fabricated installation or management capability", err)
 	}
 	foreign, _, err := m.catalogSnapshot(uuid.NewString(), []catalog.Entry{e}, nil)

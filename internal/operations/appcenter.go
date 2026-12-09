@@ -43,7 +43,7 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 			return empty, appcenter.ErrUnavailable
 		}
 		installations = append(installations, appcenter.Record{AppID: value.AppID, Installation: appcenter.Installation{
-			InstallationID: value.InstallationID, Revision: value.Revision, AppVersion: value.AppVersion, State: value.State, LastOperationID: appcenter.Text(value.LastOperationID),
+			DesiredState: value.DesiredState, InstallationID: value.InstallationID, Revision: value.Revision, AppVersion: value.AppVersion, State: value.State, LastOperationID: appcenter.Text(value.LastOperationID),
 		}})
 	}
 	err = rows.Err()
@@ -56,11 +56,11 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 	}
 	// Station/App exclusion spans principals. These private records are never
 	// serialized: the projector redacts every operation outside the caller.
-	rows, err = tx.Query(ctx, `SELECT app_id,operation_id::text,user_id::text,organization_id::text,'lifecycle',status,phase,updated_at
+	rows, err = tx.Query(ctx, `SELECT app_id,operation_id::text,user_id::text,organization_id::text,'lifecycle',status,updated_at
  FROM station.app_operations WHERE station_id=$1 AND (status IN ('accepted','running') OR
  (user_id=$2 AND organization_id=$3 AND operation_id IN
  (SELECT last_operation_id FROM station.app_installations WHERE station_id=$1 AND organization_id=$3 AND state<>'removed')))
- UNION ALL SELECT app_id,operation_id::text,user_id::text,organization_id::text,'transition',status,phase,updated_at
+ UNION ALL SELECT app_id,operation_id::text,user_id::text,organization_id::text,'transition',status,updated_at
  FROM station.app_installation_transitions WHERE station_id=$1 AND status NOT IN ('succeeded','failed')
  ORDER BY app_id,operation_id LIMIT 1001`, s.StationID, user.UserID, user.OrganizationID)
 	if err != nil {
@@ -69,7 +69,7 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 	operations := []appcenter.OperationRecord{}
 	for rows.Next() {
 		var value appcenter.OperationRecord
-		if err := rows.Scan(&value.AppID, &value.OperationID, &value.UserID, &value.OrganizationID, &value.Protocol, &value.Status, &value.Phase, &value.UpdatedAt); err != nil {
+		if err := rows.Scan(&value.AppID, &value.OperationID, &value.UserID, &value.OrganizationID, &value.Protocol, &value.Status, &value.UpdatedAt); err != nil {
 			rows.Close()
 			return empty, appcenter.ErrUnavailable
 		}
@@ -168,7 +168,17 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 	}
 	services := map[string]appcenter.Service{}
 	for id, v := range views {
-		service := appcenter.Service{Quality: v.Runtime.Quality, State: v.Runtime.State, ReasonCode: appcenter.Text(v.Runtime.ReasonCode), ObservedAt: v.Runtime.ObservedAt}
+		state := v.Runtime.State
+		reason := v.Runtime.ReasonCode
+		if v.Runtime.Quality == "conflict" {
+			state = "unknown"
+			if reason == "" {
+				reason = "WORKLOAD_BINDING_CONFLICT"
+			}
+		} else if v.Runtime.Quality != "known" {
+			state = "unknown"
+		}
+		service := appcenter.Service{State: state, ReasonCode: appcenter.Text(reason), ObservedAt: v.Runtime.ObservedAt}
 		if r := v.Resource; r != nil {
 			service.WorkloadUID = appcenter.Text(r.UID)
 			service.ObservationKey = appcenter.Text("obs:" + appcenter.Digest([]string{r.Namespace, r.Name, r.UID})[7:])

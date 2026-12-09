@@ -56,7 +56,7 @@ func TestAppCenterInstallationAndObservationAreIndependent(t *testing.T) {
 				}
 			}
 			f = build(t, []catalog.SnapshotItem{w}, nil, nil)
-			if f.Items[0].Installation != nil || f.Items[0].Origin != "observation" {
+			if f.Items[0].Installation != nil || !strings.HasPrefix(f.Items[0].CardKey, "obs:") {
 				t.Fatal("deployment manufactured an installation")
 			}
 			f = build(t, nil, []Record{installed(app)}, nil)
@@ -69,9 +69,9 @@ func TestAppCenterInstallationAndObservationAreIndependent(t *testing.T) {
 
 func TestAppCenterStateAuthorityPreservesInstallation(t *testing.T) {
 	for _, runtime := range []Service{
-		{State: "unknown", Quality: "unknown", ReasonCode: Text("NOT_SYNCED")},
-		{State: "unknown", Quality: "unknown", ReasonCode: Text("OBSERVATION_EXPIRED")},
-		{State: "absent", Quality: "known", ReasonCode: Text("RESOURCE_ABSENT")},
+		{State: "unknown", ReasonCode: Text("NOT_SYNCED")},
+		{State: "unknown", ReasonCode: Text("OBSERVATION_EXPIRED")},
+		{State: "absent", ReasonCode: Text("RESOURCE_ABSENT")},
 	} {
 		// An old catalog observation must not override the Core state module.
 		w := workload("app", "manager", "installation")
@@ -86,12 +86,12 @@ func TestAppCenterDistinctWorkloadsAndConflicts(t *testing.T) {
 	a, b := workload("app", "a", "installation"), workload("app", "b", "other")
 	b.Registered = false
 	f := build(t, []catalog.SnapshotItem{a, b}, []Record{installed("app")}, nil)
-	if len(f.Items) != 2 || f.Items[0].Origin != "installation" || f.Items[1].Origin != "observation" {
+	if len(f.Items) != 2 || f.Items[0].Installation == nil || !strings.HasPrefix(f.Items[1].CardKey, "obs:") {
 		t.Fatal("distinct workload collapsed")
 	}
 	b.Deployment.Ownership["station.verdantflare.com/installation-id"] = "installation"
 	f = build(t, []catalog.SnapshotItem{a, b}, []Record{installed("app")}, nil)
-	if len(f.Items) != 1 || f.Items[0].Service.Quality != "conflict" {
+	if len(f.Items) != 1 || !IsConflictReason(f.Items[0].Service.ReasonCode) {
 		t.Fatal("ambiguous installation binding accepted")
 	}
 	// A registered workload not bound to this installation must also remain an observation.
@@ -115,7 +115,7 @@ func TestAppCenterForeignDataRedacted(t *testing.T) {
 				t.Fatalf("leaked %s", secret)
 			}
 		}
-		if f.Items[0].Service.Quality != "conflict" {
+		if !IsConflictReason(f.Items[0].Service.ReasonCode) {
 			t.Fatal("foreign binding appeared healthy")
 		}
 	}
@@ -127,12 +127,12 @@ func TestAppCenterForeignDataRedacted(t *testing.T) {
 
 func TestAppCenterOperationPrecedenceAndRedaction(t *testing.T) {
 	offset := time.FixedZone("station-local", -5*60*60)
-	terminal := OperationRecord{AppID: "app", OperationID: "finished", UserID: "user", OrganizationID: "org", Protocol: "lifecycle", Status: "succeeded", Phase: "completed", UpdatedAt: fixtureTime.In(offset)}
-	active := OperationRecord{AppID: "app", OperationID: "active", UserID: "user", OrganizationID: "org", Protocol: "transition", Status: "recovery_required", Phase: "recovery_required", UpdatedAt: fixtureTime.Add(time.Second)}
+	terminal := OperationRecord{AppID: "app", OperationID: "finished", UserID: "user", OrganizationID: "org", Protocol: "lifecycle", Status: "succeeded", UpdatedAt: fixtureTime.In(offset)}
+	active := OperationRecord{AppID: "app", OperationID: "active", UserID: "user", OrganizationID: "org", Protocol: "transition", Status: "recovery_required", UpdatedAt: fixtureTime.Add(time.Second)}
 	i := installed("app")
 	i.LastOperationID = Text("finished")
 	f := build(t, nil, []Record{i}, []OperationRecord{terminal})
-	if f.Items[0].Operation.Blocking || !f.Items[0].Operation.CanRead || f.Items[0].Installation.LastOperationID == nil {
+	if IsOperationActive(f.Items[0].Operation, f.Items[0].Lifecycle.Candidates) || !f.Items[0].Operation.CanRead || f.Items[0].Installation.LastOperationID == nil {
 		t.Fatal("terminal operation blocked or vanished")
 	}
 	if got := f.Items[0].Operation.UpdatedAt; got == nil || got.Format(time.RFC3339) != fixtureTime.Format(time.RFC3339) {
@@ -140,18 +140,18 @@ func TestAppCenterOperationPrecedenceAndRedaction(t *testing.T) {
 	}
 	for _, ops := range [][]OperationRecord{{terminal, active}, {active, terminal}} {
 		f = build(t, nil, []Record{i}, ops)
-		if !f.Items[0].Operation.Blocking || *f.Items[0].Operation.OperationID != "active" || f.Items[0].Installation.LastOperationID != nil {
+		if !IsOperationActive(f.Items[0].Operation, f.Items[0].Lifecycle.Candidates) || *f.Items[0].Operation.OperationID != "active" || f.Items[0].Installation.LastOperationID != nil {
 			t.Fatal("active operation did not take precedence")
 		}
 	}
 	active.UserID = "another-user"
 	f = build(t, nil, []Record{i}, []OperationRecord{terminal, active})
 	op := f.Items[0].Operation
-	if !op.Blocking || op.CanRead || op.OperationID != nil || op.Protocol != nil || op.Status != nil || op.Phase != nil || op.UpdatedAt != nil {
+	if !IsOperationActive(op, f.Items[0].Lifecycle.Candidates) || op.CanRead || op.OperationID != nil || op.Protocol != nil || op.Status != nil || op.UpdatedAt != nil {
 		t.Fatal("foreign operation metadata leaked")
 	}
 	f = build(t, nil, []Record{i}, []OperationRecord{active, active})
-	if f.Items[0].Operation.Quality != "conflict" || f.Items[0].Operation.CanRead {
+	if !IsConflictReason(f.Items[0].Service.ReasonCode) || f.Items[0].Operation.CanRead {
 		t.Fatal("multiple active operations accepted")
 	}
 }

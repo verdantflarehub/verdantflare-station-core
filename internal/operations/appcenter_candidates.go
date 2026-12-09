@@ -39,7 +39,7 @@ func (s *AppCenterAdmissionSource) projectCandidate(ctx context.Context, actor i
 // It returns the bound execution schema of an enabled upgrade candidate (0
 // otherwise) so a force_upgrade candidate can mirror only plain OCI upgrades.
 func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Context, actor identity.IdentityContext, fact *appcenter.Fact, foreign bool, installedVersions map[string]string, now time.Time) (upgradeSchema int) {
-	if !slices.Contains(actor.Scopes, "app:manage") || fact.Operation.Blocking || fact.Operation.Quality != "known" || fact.InstallationQuality != "known" || fact.Origin == "observation" {
+	if !slices.Contains(actor.Scopes, "app:manage") || appcenter.IsOperationActive(fact.Operation, fact.Lifecycle.Candidates) || appcenter.IsConflictReason(fact.Service.ReasonCode) || strings.HasPrefix(fact.CardKey, "obs:") {
 		return
 	}
 	if foreign {
@@ -49,7 +49,7 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 		}
 		return
 	}
-	if fact.Service.Quality != "known" || fact.Service.ObservedAt == nil || fact.Service.ObservedAt.After(now.Add(2*time.Second)) || !now.Before(fact.Service.ObservedAt.Add(15*time.Second)) {
+	if fact.Service.State == "unknown" || fact.Service.ObservedAt == nil || fact.Service.ObservedAt.After(now.Add(2*time.Second)) || !now.Before(fact.Service.ObservedAt.Add(15*time.Second)) {
 		return
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -80,7 +80,7 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 		if len(kinds) > 0 && !observedDowngrade && fact.Catalog != nil && fact.Catalog.Helm != nil && appcenter.VersionNewer(fact.Catalog.Version, fact.Installation.AppVersion) {
 			kinds = append(kinds, "upgrade")
 		}
-	} else if fact.Origin == "catalog" && fact.Installation == nil && fact.Catalog != nil && fact.Service.State == "absent" {
+	} else if (fact.CardKey == "" || strings.HasPrefix(fact.CardKey, "catalog:")) && fact.Installation == nil && fact.Catalog != nil && fact.Service.State == "absent" {
 		kinds = []string{"install"}
 		version = fact.Catalog.Version
 	}

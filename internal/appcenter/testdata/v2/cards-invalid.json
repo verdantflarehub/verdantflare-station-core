@@ -10,8 +10,7 @@
         "groupId": "channels",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": "0.4.0",
       "candidateVersion": null,
@@ -73,8 +72,7 @@
         "groupId": "image",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": "0.3.1",
       "candidateVersion": "0.3.2",
@@ -146,8 +144,7 @@
         "groupId": "image",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": "0.3.1",
       "candidateVersion": "0.3.2",
@@ -228,8 +225,7 @@
         "groupId": "image",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": "1.0.0",
       "candidateVersion": "0.2.0",
@@ -260,8 +256,7 @@
         "groupId": "image",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": "1.0.0",
       "candidateVersion": null,
@@ -295,8 +290,7 @@
         "groupId": "channels",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": "0.4.0",
       "candidateVersion": null,
@@ -358,8 +352,7 @@
         "groupId": "video",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": null,
       "candidateVersion": "0.1.0",
@@ -391,8 +384,7 @@
         "groupId": "image",
         "publisherId": "verdantflare",
         "iconRef": null,
-        "resourceTags": [],
-        "quality": "known"
+        "resourceTags": []
       },
       "installedVersion": null,
       "candidateVersion": "0.2.0",

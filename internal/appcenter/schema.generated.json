@@ -299,14 +299,6 @@
               "entries"
             ]
           },
-          "quality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
-            ]
-          },
           "revision": {
             "anyOf": [
               {
@@ -344,7 +336,6 @@
         },
         "required": [
           "source",
-          "quality",
           "revision",
           "observedAt",
           "reasonCode"
@@ -385,6 +376,12 @@
                 "type": "null"
               }
             ]
+          },
+          "desiredState": {
+            "enum": [
+              "running",
+              "stopped"
+            ]
           }
         },
         "required": [
@@ -399,14 +396,6 @@
       "service": {
         "type": "object",
         "properties": {
-          "quality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
-            ]
-          },
           "state": {
             "enum": [
               "absent",
@@ -454,7 +443,6 @@
           }
         },
         "required": [
-          "quality",
           "state",
           "observedAt",
           "reasonCode",
@@ -465,17 +453,6 @@
       "operation": {
         "type": "object",
         "properties": {
-          "quality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
-            ]
-          },
-          "blocking": {
-            "type": "boolean"
-          },
           "operationId": {
             "anyOf": [
               {
@@ -504,27 +481,6 @@
               null
             ]
           },
-          "phase": {
-            "enum": [
-              "accepted",
-              "checking",
-              "downloading",
-              "verifying",
-              "installing",
-              "starting",
-              "warming",
-              "stopping",
-              "deleting",
-              "completed",
-              "sealing",
-              "applying",
-              "publishing",
-              "releasing",
-              "restoring",
-              "recovery_required",
-              null
-            ]
-          },
           "canRead": {
             "type": "boolean"
           },
@@ -542,12 +498,9 @@
           }
         },
         "required": [
-          "quality",
-          "blocking",
           "operationId",
           "protocol",
           "status",
-          "phase",
           "canRead",
           "updatedAt"
         ],
@@ -570,9 +523,6 @@
                   "type": "null"
                 },
                 "status": {
-                  "type": "null"
-                },
-                "phase": {
                   "type": "null"
                 },
                 "updatedAt": {
@@ -604,9 +554,6 @@
                 "status": {
                   "type": "string"
                 },
-                "phase": {
-                  "type": "string"
-                },
                 "updatedAt": {
                   "type": "string",
                   "format": "date-time",
@@ -625,19 +572,6 @@
             },
             "then": {
               "properties": {
-                "phase": {
-                  "enum": [
-                    "checking",
-                    "downloading",
-                    "verifying",
-                    "installing",
-                    "starting",
-                    "warming",
-                    "stopping",
-                    "deleting",
-                    "completed"
-                  ]
-                },
                 "status": {
                   "enum": [
                     "accepted",
@@ -659,20 +593,6 @@
             },
             "then": {
               "properties": {
-                "phase": {
-                  "enum": [
-                    "accepted",
-                    "checking",
-                    "sealing",
-                    "applying",
-                    "verifying",
-                    "publishing",
-                    "releasing",
-                    "restoring",
-                    "recovery_required",
-                    "completed"
-                  ]
-                },
                 "status": {
                   "enum": [
                     "accepted",
@@ -785,14 +705,6 @@
               "legacy"
             ]
           },
-          "quality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
-            ]
-          },
           "availability": {
             "enum": [
               "available",
@@ -830,7 +742,6 @@
         "required": [
           "entryId",
           "transport",
-          "quality",
           "availability",
           "reasonCode",
           "requiresServiceReady",
@@ -911,14 +822,6 @@
             },
             "maxItems": 16
           },
-          "quality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
-            ]
-          },
           "models": {
             "type": "array",
             "maxItems": 64,
@@ -959,8 +862,7 @@
           "groupId",
           "publisherId",
           "iconRef",
-          "resourceTags",
-          "quality"
+          "resourceTags"
         ],
         "additionalProperties": false
       },
@@ -1210,14 +1112,6 @@
       "coreService": {
         "type": "object",
         "properties": {
-          "quality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
-            ]
-          },
           "state": {
             "enum": [
               "absent",
@@ -1276,7 +1170,6 @@
           }
         },
         "required": [
-          "quality",
           "state",
           "observedAt",
           "reasonCode",
@@ -1296,13 +1189,6 @@
             "type": "string",
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
           },
-          "origin": {
-            "enum": [
-              "installation",
-              "observation",
-              "catalog"
-            ]
-          },
           "catalog": {
             "anyOf": [
               {
@@ -1321,14 +1207,6 @@
               {
                 "type": "null"
               }
-            ]
-          },
-          "installationQuality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
             ]
           },
           "service": {
@@ -1434,10 +1312,8 @@
         "required": [
           "cardKey",
           "appId",
-          "origin",
           "catalog",
           "installation",
-          "installationQuality",
           "service",
           "operation",
           "lifecycle"
@@ -1454,13 +1330,6 @@
           "appId": {
             "type": "string",
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
-          },
-          "origin": {
-            "enum": [
-              "installation",
-              "observation",
-              "catalog"
-            ]
           },
           "display": {
             "$ref": "station://contracts/appcenter-v1/common#/$defs/display"
@@ -1495,14 +1364,6 @@
               {
                 "type": "null"
               }
-            ]
-          },
-          "installationQuality": {
-            "enum": [
-              "known",
-              "unknown",
-              "unavailable",
-              "conflict"
             ]
           },
           "service": {
@@ -1594,12 +1455,10 @@
         "required": [
           "cardKey",
           "appId",
-          "origin",
           "display",
           "installedVersion",
           "candidateVersion",
           "installation",
-          "installationQuality",
           "service",
           "operation",
           "entry",
@@ -2830,7 +2689,7 @@
             "$ref": "#/$defs/revision"
           },
           "display": {
-            "$ref": "station://contracts/appcenter-v1/common#/$defs/display"
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/display"
           },
           "installedVersion": {
             "anyOf": [
@@ -3016,6 +2875,9 @@
                 "maxContains": 1
               }
             ]
+          },
+          "openBinding": {
+            "$ref": "#/$defs/openBinding"
           }
         },
         "required": [
@@ -3200,8 +3062,239 @@
                 }
               ]
             }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "not_installed"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "openBinding": {
+                  "type": "null"
+                }
+              }
+            }
           }
         ]
+      },
+      "scope": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "organizationId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "stationId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "authorizationEpoch": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "userId",
+          "organizationId",
+          "stationId",
+          "authorizationEpoch"
+        ],
+        "additionalProperties": false
+      },
+      "display": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "groupId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+          },
+          "publisherId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "iconRef": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resourceTags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "cpu",
+                    "gpu",
+                    "models"
+                  ]
+                },
+                "value": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "unit": {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                "sourceRef": {
+                  "type": "string",
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "kind",
+                "value",
+                "unit",
+                "sourceRef"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 16
+          },
+          "models": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\s\u0000-\u001f](?:[^\u0000-\u001f]*[^\\s\u0000-\u001f])?$"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\s\u0000-\u001f](?:[^\u0000-\u001f]*[^\\s\u0000-\u001f])?$"
+            }
+          },
+          "disabledReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "groupId",
+          "publisherId",
+          "iconRef",
+          "resourceTags"
+        ],
+        "additionalProperties": false
+      },
+      "group": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "order"
+        ],
+        "additionalProperties": false
+      },
+      "openBinding": {
+        "description": "Studio-only verified Dashboard entry binding. Core does not emit this field. Null means no verified open target.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "installationId": {
+            "$ref": "#/$defs/identifier"
+          },
+          "appVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "entryId": {
+            "const": "dashboard"
+          },
+          "transport": {
+            "const": "dashboard"
+          },
+          "bindingRevision": {
+            "$ref": "#/$defs/revision"
+          },
+          "installationRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "releaseRevision": {
+            "$ref": "#/$defs/revision"
+          },
+          "artifactDigest": {
+            "$ref": "#/$defs/revision"
+          }
+        },
+        "required": [
+          "installationId",
+          "appVersion",
+          "entryId",
+          "transport",
+          "bindingRevision",
+          "installationRevision",
+          "releaseRevision",
+          "artifactDigest"
+        ],
+        "additionalProperties": false
       }
     }
   },
@@ -3286,6 +3379,29 @@
       }
     }
   },
+  "station://contracts/appcenter-v2/open": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "station://contracts/appcenter-v2/open",
+    "title": "Studio AppCenter v2 open request",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "const": 2
+      },
+      "cardKey": {
+        "$ref": "station://contracts/appcenter-v2/common#/$defs/identifier"
+      },
+      "expectedBindingRevision": {
+        "$ref": "station://contracts/appcenter-v2/common#/$defs/revision"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "cardKey",
+      "expectedBindingRevision"
+    ],
+    "additionalProperties": false
+  },
   "station://contracts/appcenter-v2/view": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "station://contracts/appcenter-v2/view",
@@ -3299,7 +3415,7 @@
         "$ref": "station://contracts/appcenter-v2/common#/$defs/identifier"
       },
       "scope": {
-        "$ref": "station://contracts/appcenter-v1/common#/$defs/scope"
+        "$ref": "station://contracts/appcenter-v2/common#/$defs/scope"
       },
       "revision": {
         "$ref": "station://contracts/appcenter-v2/common#/$defs/revision"
@@ -3325,7 +3441,7 @@
       "groups": {
         "type": "array",
         "items": {
-          "$ref": "station://contracts/appcenter-v1/common#/$defs/group"
+          "$ref": "station://contracts/appcenter-v2/common#/$defs/group"
         },
         "maxItems": 64
       },

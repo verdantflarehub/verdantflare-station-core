@@ -153,7 +153,6 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 				GroupID:      gid,
 				PublisherID:  entry.Brand,
 				ResourceTags: []string{},
-				Quality:      "known",
 			},
 			Installed:             installed,
 			CandidateVersion:      entry.Version,
@@ -246,11 +245,11 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 		RequestID:     requestID,
 		Scope:         appcenter.ActorScope(user),
 		Revision:      appcenter.ComputeViewRevisionV2(items),
-		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
-		SyncedAt:    syncedAtStr,
-		Stale:       stale,
-		Groups:      groups,
-		Items:       items,
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		SyncedAt:      syncedAtStr,
+		Stale:         stale,
+		Groups:        groups,
+		Items:         items,
 	}, nil
 }
 

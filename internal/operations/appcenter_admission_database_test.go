@@ -59,7 +59,7 @@ func TestAppCenterAdmissionDatabaseFactsSubmitReplay(t *testing.T) {
 		t.Fatal("facts consulted Runtime before command submission")
 	}
 	snapshot, err := svc.AppStates.Snapshot(ctx, actor, installed.InstallationID)
-	if err != nil || len(snapshot.Items) != 1 || snapshot.Items[0].Runtime.State != facts.Items[0].Service.State || snapshot.Items[0].Runtime.Quality != facts.Items[0].Service.Quality {
+	if err != nil || len(snapshot.Items) != 1 || snapshot.Items[0].Runtime.State != facts.Items[0].Service.State {
 		t.Fatal("facts disagrees with the independent Core state API", err)
 	}
 	fact := facts.Items[0]
@@ -90,7 +90,7 @@ func TestAppCenterAdmissionDatabaseFactsSubmitReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !facts.Items[0].Operation.Blocking || runtime.calls != before {
+	if !appcenter.IsOperationActive(facts.Items[0].Operation, facts.Items[0].Lifecycle.Candidates) || runtime.calls != before {
 		t.Fatal("active command consulted admission again")
 	}
 	for _, c := range facts.Items[0].Lifecycle.Candidates {

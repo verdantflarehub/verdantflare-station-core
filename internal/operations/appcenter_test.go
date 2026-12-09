@@ -58,7 +58,7 @@ func TestAppCenterDatabaseSnapshot(t *testing.T) {
 		return facts
 	}
 	f := read(user)
-	if len(f.Items) != 1 || f.Items[0].Installation != nil || f.Items[0].Origin != "catalog" {
+	if len(f.Items) != 1 || f.Items[0].Installation != nil || f.Items[0].CardKey != "catalog:test-app" {
 		t.Fatal("empty database fabricated installation")
 	}
 	command := Command{RequestID: "appcenter-install", IdempotencyKey: "appcenter-install-1", OrganizationID: user.OrganizationID, StationID: station, AppID: "test-app", AppVersion: "1.0.0", Action: "install"}
@@ -67,25 +67,25 @@ func TestAppCenterDatabaseSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	f = read(user)
-	if len(f.Items) != 1 || f.Items[0].Installation.State != "pending" || !f.Items[0].Operation.Blocking || !f.Items[0].Operation.CanRead || *f.Items[0].Operation.OperationID != op.OperationID {
+	if len(f.Items) != 1 || f.Items[0].Installation.State != "pending" || !appcenter.IsOperationActive(f.Items[0].Operation, f.Items[0].Lifecycle.Candidates) || !f.Items[0].Operation.CanRead || *f.Items[0].Operation.OperationID != op.OperationID {
 		t.Fatal("accepted operation missing from transaction snapshot")
 	}
 	other := user
 	other.UserID = uuid.Must(uuid.NewV7()).String()
 	f = read(other)
-	if !f.Items[0].Operation.Blocking || f.Items[0].Operation.CanRead || f.Items[0].Operation.OperationID != nil || f.Items[0].Installation.LastOperationID != nil {
+	if !appcenter.IsOperationActive(f.Items[0].Operation, f.Items[0].Lifecycle.Candidates) || f.Items[0].Operation.CanRead || f.Items[0].Operation.OperationID != nil || f.Items[0].Installation.LastOperationID != nil {
 		t.Fatal("foreign actor operation leaked")
 	}
 	other.OrganizationID = uuid.Must(uuid.NewV7()).String()
 	f = read(other)
-	if f.Items[0].Installation != nil || !f.Items[0].Operation.Blocking || f.Items[0].Operation.CanRead {
+	if f.Items[0].Installation != nil || !appcenter.IsOperationActive(f.Items[0].Operation, f.Items[0].Lifecycle.Candidates) || f.Items[0].Operation.CanRead {
 		t.Fatal("organization filter or station conflict projection failed")
 	}
 	if _, err := s.DispatchOne(ctx, installationRuntime{"succeeded"}); err != nil {
 		t.Fatal(err)
 	}
 	f = read(user)
-	if f.Items[0].Installation.State != "installed" || f.Items[0].Operation.Blocking || f.Items[0].Operation.Status == nil || *f.Items[0].Operation.Status != "succeeded" {
+	if f.Items[0].Installation.State != "installed" || appcenter.IsOperationActive(f.Items[0].Operation, f.Items[0].Lifecycle.Candidates) || f.Items[0].Operation.Status == nil || *f.Items[0].Operation.Status != "succeeded" {
 		t.Fatal("terminal operation still blocking")
 	}
 	if f.Items[0].Service.State != "unknown" {
