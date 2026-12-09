@@ -438,7 +438,7 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 		card.StateMessage = &m
 		d := "stopped"
 		card.DesiredState = &d
-	case in.UpgradeFailed:
+	case in.UpgradeFailed && !upgradeRolledBackHealthy(in):
 		card.State = "abnormal"
 		r := "UPGRADE_FAILED"
 		m := "更新失败，可重试更新或移除"
@@ -479,6 +479,13 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 	card.Actions = projectActionsV2(in, card)
 	card.Revision = computeCardRevisionV2(card)
 	return card
+}
+
+// upgradeRolledBackHealthy reports lifecycle-v2 §5.5 "更新失败，旧版仍在跑": the
+// failed upgrade left an installed version that is expected to run and still
+// passes the light probe. Such cards stay running with lastOperation attached.
+func upgradeRolledBackHealthy(in CardV2Input) bool {
+	return in.InstalledVersion != "" && normalizeDesiredState(in.DesiredState) == "running" && in.ProbeHealthy
 }
 
 func normalizeDesiredState(v string) string {
@@ -522,8 +529,11 @@ func projectActionsV2(in CardV2Input, card CardV2) []ActionV2 {
 			reason = *card.StateReason
 		}
 		if reason == "INSTALL_INCOMPLETE" {
+			// D1: open stays the primary read-only host entry but cannot load a
+			// half-installed app; only retry install and remove may mutate.
 			return []ActionV2{
-				{Kind: "install", Enabled: in.CanManage, ReasonCode: denied, Placement: "primary", Variant: "retry"},
+				{Kind: "open", Enabled: false, ReasonCode: Text("INSTALL_INCOMPLETE"), Placement: "primary", Variant: "default"},
+				{Kind: "install", Enabled: in.CanManage, ReasonCode: denied, Placement: "inline", Variant: "retry"},
 				{Kind: "remove", Enabled: in.CanManage, ReasonCode: denied, Placement: "menu", Variant: "default", Options: &ActionOptionsV2{PurgeDataAvailable: boolPtr(in.SupportsPurgeData)}},
 			}
 		}

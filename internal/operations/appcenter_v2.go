@@ -39,7 +39,7 @@ type opRowV2 struct {
 // and cached observations. It never blocks waiting for a live K8s/HTTP probe.
 func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityContext, requestID string, syncHub *appstate.SyncHubV2) (appcenter.ViewV2, error) {
 	var empty appcenter.ViewV2
-	if s == nil || !s.canReadInstallations(user) {
+	if s == nil || !s.canViewAppCenter(user) {
 		return empty, identity.Denied
 	}
 	if s.Pool == nil || s.Catalog == nil {

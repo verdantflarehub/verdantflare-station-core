@@ -17,7 +17,7 @@ import (
 
 func (s *Server) serveAppCenterV2View(w http.ResponseWriter, r *http.Request, ctx context.Context, requestID string, user identity.IdentityContext) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !slices.Contains(user.Roles, "admin") || !slices.Contains(user.Scopes, "app:read") {
+	if !identity.CanReadAppCenter(user) {
 		failure(w, requestID, identity.Denied)
 		return
 	}
@@ -60,7 +60,7 @@ func (s *Server) serveAppCenterV2View(w http.ResponseWriter, r *http.Request, ct
 }
 
 func (s *Server) serveAppCenterV2Events(w http.ResponseWriter, r *http.Request, ctx context.Context, requestID string, user identity.IdentityContext) {
-	if !slices.Contains(user.Roles, "admin") || !slices.Contains(user.Scopes, "app:read") {
+	if !identity.CanReadAppCenter(user) {
 		failure(w, requestID, identity.Denied)
 		return
 	}

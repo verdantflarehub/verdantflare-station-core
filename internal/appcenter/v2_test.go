@@ -230,3 +230,83 @@ func TestCanonicalGroupsIconFallbackAndViewRevisionInvarianceV2(t *testing.T) {
 		t.Fatal("ComputeViewRevisionV2 must be invariant to slice ordering")
 	}
 }
+
+func assertCardSchemaV2(t *testing.T, card CardV2) {
+	t.Helper()
+	if err := ValidateCardV2Semantics(card); err != nil {
+		t.Fatalf("card failed v2 semantics: %v", err)
+	}
+	raw, _ := json.Marshal(card)
+	var decoded CardV2
+	if err := Decode(bytes.NewReader(raw), "v2/card", 1<<20, &decoded); err != nil {
+		t.Fatalf("card failed v2/card schema: %v\n%s", err, raw)
+	}
+}
+
+// B3: lifecycle-v2 §5.5 / acceptance S4 — a failed upgrade whose old version
+// still runs healthy projects running + lastOperation.result=failed, keeping
+// the update available; only an unhealthy service projects UPGRADE_FAILED.
+func TestProjectCardV2UpgradeFailedRolledBackStaysRunning(t *testing.T) {
+	display := DisplayV2{Name: "ImageSR", Description: "Super Resolution", GroupID: "image", PublisherID: "verdantflare"}
+	last := ProjectLastOperationV2("01937a2b-0000-7000-8000-000000000010", "upgrade", "failed", "IMAGE_PULL_FAILED", "image pull timed out", time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC))
+	base := CardV2Input{
+		CardKey: "image-sr", AppID: "image-sr", Display: display,
+		Installed: true, InstallationState: "installed", InstalledVersion: "1.0.0", CandidateVersion: "1.1.0",
+		DesiredState: "running", LastOp: last, UpgradeFailed: true, CanManage: true, ProbeHealthy: true,
+	}
+	healthy := ProjectCardV2(base)
+	if healthy.State != "running" || healthy.StateReason != nil || healthy.LastOperation == nil || healthy.LastOperation.Result != "failed" || healthy.LastOperation.Action != "upgrade" || !healthy.UpdateAvailable {
+		t.Fatalf("rolled back healthy upgrade must stay running with failed lastOperation: %+v", healthy)
+	}
+	var hasUpgrade bool
+	for _, a := range healthy.Actions {
+		hasUpgrade = hasUpgrade || (a.Kind == "upgrade" && a.Enabled)
+	}
+	if !hasUpgrade || healthy.Actions[0].Kind != "open" || !healthy.Actions[0].Enabled {
+		t.Fatalf("rolled back card must keep open primary and retry upgrade: %+v", healthy.Actions)
+	}
+	assertCardSchemaV2(t, healthy)
+
+	broken := base
+	broken.ProbeHealthy = false
+	unhealthy := ProjectCardV2(broken)
+	if unhealthy.State != "abnormal" || unhealthy.StateReason == nil || *unhealthy.StateReason != "UPGRADE_FAILED" {
+		t.Fatalf("unhealthy failed upgrade must project UPGRADE_FAILED, got %s/%v", unhealthy.State, unhealthy.StateReason)
+	}
+	assertCardSchemaV2(t, unhealthy)
+}
+
+// B4: acceptance S4/S6 and fixtures/view.json — INSTALL_INCOMPLETE keeps the
+// D1 open primary entry (disabled, truthful reason), retry install inline and
+// remove in the menu, with no restart.
+func TestProjectCardV2InstallIncompleteActions(t *testing.T) {
+	display := DisplayV2{Name: "FaceFusion", Description: "Face", GroupID: "image", PublisherID: "verdantflare"}
+	for _, canManage := range []bool{true, false} {
+		card := ProjectCardV2(CardV2Input{
+			CardKey: "face-fusion", AppID: "face-fusion", Display: display,
+			Installed: true, InstallationState: "failed", DesiredState: "running", CanManage: canManage, ProbeHealthy: true, SupportsPurgeData: true,
+		})
+		if card.State != "abnormal" || card.StateReason == nil || *card.StateReason != "INSTALL_INCOMPLETE" {
+			t.Fatalf("expected INSTALL_INCOMPLETE, got %s/%v", card.State, card.StateReason)
+		}
+		if len(card.Actions) != 3 {
+			t.Fatalf("INSTALL_INCOMPLETE must expose open+install+remove only: %+v", card.Actions)
+		}
+		open, install, remove := card.Actions[0], card.Actions[1], card.Actions[2]
+		if open.Kind != "open" || open.Placement != "primary" || open.Enabled || open.ReasonCode == nil || *open.ReasonCode != "INSTALL_INCOMPLETE" {
+			t.Fatalf("open must be primary read-only entry with INSTALL_INCOMPLETE reason: %+v", open)
+		}
+		if install.Kind != "install" || install.Variant != "retry" || install.Placement != "inline" || install.Enabled != canManage {
+			t.Fatalf("install retry must be inline: %+v", install)
+		}
+		if remove.Kind != "remove" || remove.Placement != "menu" || remove.Enabled != canManage {
+			t.Fatalf("remove must be in menu: %+v", remove)
+		}
+		for _, a := range card.Actions {
+			if a.Kind == "restart" || a.Kind == "start" || a.Kind == "stop" {
+				t.Fatalf("INSTALL_INCOMPLETE must not expose %s", a.Kind)
+			}
+		}
+		assertCardSchemaV2(t, card)
+	}
+}

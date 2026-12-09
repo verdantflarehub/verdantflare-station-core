@@ -16,7 +16,7 @@ import (
 // listing dependency contacts Kubernetes, Runtime, etcd, or an App.
 func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityContext, requestID string) (appcenter.Facts, error) {
 	var empty appcenter.Facts
-	if s == nil || !s.canReadInstallations(user) {
+	if s == nil || !s.canViewAppCenter(user) {
 		return empty, identity.Denied
 	}
 	if s.Pool == nil || s.Catalog == nil {

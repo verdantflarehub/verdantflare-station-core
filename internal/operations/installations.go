@@ -186,6 +186,12 @@ func (s *Service) canReadInstallations(user identity.IdentityContext) bool {
 	return user.StationID == s.StationID && slices.Contains(user.Roles, "admin") && slices.Contains(user.Scopes, "app:read")
 }
 
+// canViewAppCenter admits read-only AppCenter facts/view callers: administrators
+// with app:read or native members of the same station. It never grants commands.
+func (s *Service) canViewAppCenter(user identity.IdentityContext) bool {
+	return user.StationID == s.StationID && identity.CanReadAppCenter(user)
+}
+
 func (s *Service) ListInstallations(ctx context.Context, user identity.IdentityContext) ([]Installation, error) {
 	if !s.canReadInstallations(user) {
 		return nil, identity.Denied

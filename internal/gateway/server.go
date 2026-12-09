@@ -31,7 +31,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
 
-const Version = "0.3.89"
+const Version = "0.3.90"
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 
@@ -513,7 +513,15 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	user, err := s.Identity.Me(ctx, requestID, bearer(r))
+	var user identity.IdentityContext
+	var err error
+	if isAppCenterReadRoute(route) {
+		// Read-only AppCenter routes admit same-organization native members;
+		// lifecycle commands keep the administrator-only Me contract below.
+		user, err = s.Identity.AppReader(ctx, requestID, bearer(r))
+	} else {
+		user, err = s.Identity.Me(ctx, requestID, bearer(r))
+	}
 	if err != nil {
 		failure(w, requestID, err)
 		return
@@ -548,7 +556,9 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if route == "/appcenter/v2/events" {
-		s.serveAppCenterV2Events(w, r, ctx, requestID, user)
+		// SSE is long-lived: authenticate under the 10s request budget, then
+		// stream on the client connection context so the budget never cuts it.
+		s.serveAppCenterV2Events(w, r, appCenterHandlerContext(route, r, ctx), requestID, user)
 		return
 	}
 	if route == "/appcenter/v2/refresh" {
@@ -682,4 +692,19 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, user)
+}
+
+// isAppCenterReadRoute lists the read-only AppCenter routes that native members
+// may call. Command, refresh and legacy management routes are intentionally absent.
+func isAppCenterReadRoute(route string) bool {
+	return route == "/appcenter/v1/facts" || route == "/appcenter/v2/view" || route == "/appcenter/v2/events"
+}
+
+// appCenterHandlerContext exempts the long-lived v2 SSE stream from the 10s
+// request budget; it still ends with the client connection. Other routes keep ctx.
+func appCenterHandlerContext(route string, r *http.Request, ctx context.Context) context.Context {
+	if route == "/appcenter/v2/events" {
+		return r.Context()
+	}
+	return ctx
 }

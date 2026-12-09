@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
@@ -14,7 +13,7 @@ import (
 
 func (s *Server) serveAppCenter(w http.ResponseWriter, r *http.Request, ctx context.Context, requestID string, user identity.IdentityContext) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !slices.Contains(user.Roles, "admin") || !slices.Contains(user.Scopes, "app:read") {
+	if !identity.CanReadAppCenter(user) {
 		failure(w, requestID, identity.Denied)
 		return
 	}

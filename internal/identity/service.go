@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -324,7 +325,7 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 	if !c.ExpiresAt.After(now) {
 		return deny(Unauthenticated)
 	}
-	memberAction := action == "business_me" || action == "refresh" || action == "logout"
+	memberAction := action == "business_me" || action == "refresh" || action == "logout" || action == "app_read"
 	if userStatus != "active" || orgStatus != "active" || !active ||
 		(role != "admin" && !(role == "member" && memberAction)) ||
 		(kind == "self_mcp" && action != "business_me") {
@@ -371,6 +372,24 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 func (s *Service) Me(ctx context.Context, requestID, token string) (IdentityContext, error) {
 	v, e := s.withSession(ctx, requestID, token, "me")
 	return v.IdentityContext, e
+}
+
+// AppReader resolves an administrator or a same-organization native member for
+// read-only AppCenter views. Members keep identity:read only; callers must use
+// CanReadAppCenter and never treat the result as lifecycle management authority.
+// Self-service MCP credentials remain denied because only business_me admits them.
+func (s *Service) AppReader(ctx context.Context, requestID, token string) (IdentityContext, error) {
+	v, e := s.withSession(ctx, requestID, token, "app_read")
+	return v.IdentityContext, e
+}
+
+// CanReadAppCenter reports whether the identity may read AppCenter facts, views
+// and events. Administrators need app:read; native members are read-only.
+func CanReadAppCenter(c IdentityContext) bool {
+	if slices.Contains(c.Roles, "admin") {
+		return slices.Contains(c.Scopes, "app:read")
+	}
+	return len(c.Roles) == 1 && c.Roles[0] == "member"
 }
 
 // BusinessMe resolves a real native member or business MCP credential without
