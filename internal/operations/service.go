@@ -34,6 +34,7 @@ func (e *ErrOperationInProgress) Is(target error) bool {
 }
 
 type Command struct {
+	PurgeData           bool   `json:"purge_data,omitempty"`
 	ExpectedWorkloadUID string `json:"expected_workload_uid,omitempty"`
 	RequestID           string `json:"request_id"`
 	IdempotencyKey      string `json:"idempotency_key"`
@@ -66,6 +67,7 @@ type Operation struct {
 	UpdatedAt          time.Time  `json:"updated_at"`
 }
 type Service struct {
+	OperatorDB                 OperatorDatabase
 	ForwardRecoveryRuntime     TransitionRuntime
 	transitionAdmissionEnabled bool
 	Pool                       *pgxpool.Pool
@@ -103,6 +105,9 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 			return o, identity.Invalid
 		}
 	} else if c.ExpectedWorkloadUID != "" {
+		return o, identity.Invalid
+	}
+	if c.PurgeData && (c.Action != "delete" || !isOperatorApp(c.AppID)) {
 		return o, identity.Invalid
 	}
 	sum := commandHash(c, preinstalled)
@@ -254,6 +259,11 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	}
 	if _, e = tx.Exec(ctx, `RELEASE SAVEPOINT op_insert`); e != nil {
 		return o, e
+	}
+	if c.PurgeData {
+		if _, e = tx.Exec(ctx, `UPDATE station.app_operations SET purge_data=true WHERE operation_id=$1`, oid); e != nil {
+			return o, e
+		}
 	}
 	if e = bindInstallationOperation(ctx, tx, installationID, oid.String(), c.Action); e != nil {
 		return o, e

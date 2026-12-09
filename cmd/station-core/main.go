@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/operatordb"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"strconv"
 
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appstate"
@@ -174,6 +176,12 @@ func run() int {
 	ops := &operations.Service{Pool: pool, Catalog: appCatalog, StationID: c.StationID}
 	appStates := &appstate.Service{Pool: pool, StationID: c.StationID, Catalog: appCatalog}
 	ops.AppStates = appStates
+	operatorSecrets, operatorErr := operatordb.NewKubernetesSecrets(os.Getenv("STATION_KUBECONFIG"))
+	if operatorErr == nil {
+		ops.OperatorDB = &operatordb.Provisioner{Pool: pool, Secrets: operatorSecrets, Namespace: "verdantflare-app", Config: operatordb.ConnConfig{Host: poolConfig.ConnConfig.Host, Port: strconv.Itoa(int(poolConfig.ConnConfig.Port)), Database: poolConfig.ConnConfig.Database}}
+	} else {
+		logger.Warn("operator_database_secret_client_unavailable")
+	}
 	appCenterSyncV2 := appstate.NewSyncHubV2(func(scanCtx context.Context) ([]appstate.ProbeResult, string, error) {
 		revs, revErr := appStates.NotificationRevisions(scanCtx)
 		if revErr != nil {

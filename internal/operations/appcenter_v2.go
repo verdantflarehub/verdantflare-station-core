@@ -158,7 +158,8 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 			CandidateVersion:      entry.Version,
 			CanManage:             canManage,
 			IsModelApp:            gid == "model",
-			StopGateEnabled:       false,
+			StopGateEnabled:       isOperatorApp(entry.AppID),
+			SupportsPurgeData:     isOperatorApp(entry.AppID),
 			ConsecutiveProbeFails: probeFails[entry.AppID],
 			ProbeHealthy:          true,
 		}
@@ -281,7 +282,12 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 
 	// Check idempotency replay before evaluating current card revision.
 	if existing, err := s.GetByIdempotencyKey(ctx, user, req.IdempotencyKey); err == nil {
-		if existing.AppID == req.CardKey && existing.Action == storageAction {
+		var savedPurge bool
+		if err := s.Pool.QueryRow(ctx, `SELECT purge_data FROM station.app_operations WHERE operation_id=$1`, existing.OperationID).Scan(&savedPurge); err != nil {
+			return reject(422, "ACTION_NOT_ALLOWED", "Unable to read original operation options", nil)
+		}
+		requestedPurge := req.Options != nil && req.Options.PurgeData != nil && *req.Options.PurgeData
+		if existing.AppID == req.CardKey && existing.Action == storageAction && savedPurge == requestedPurge {
 			deadline := existing.UpdatedAt.Add(operationDeadline(existing.Action))
 			if existing.DeadlineAt != nil {
 				deadline = *existing.DeadlineAt
@@ -338,7 +344,9 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 		appVersion = *targetCard.CandidateVersion
 	}
 
+	purge := req.Options != nil && req.Options.PurgeData != nil && *req.Options.PurgeData
 	op, err := s.Submit(ctx, user, Command{
+		PurgeData:      purge,
 		RequestID:      req.RequestID,
 		IdempotencyKey: req.IdempotencyKey,
 		OrganizationID: user.OrganizationID,

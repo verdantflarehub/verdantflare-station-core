@@ -26,9 +26,10 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	in := &pb.AppRequest{}
 	var bindingRaw []byte
 	var currentPhase string
+	var purgeData bool
 	var prevDownloaded int64
 	var acceptedAt, deadlineAt, downloadProgressAt *time.Time
-	err = tx.QueryRow(ctx, `SELECT operation_id::text,request_id,user_id::text,organization_id::text,station_id::text,app_id,app_version,action,phase,downloaded_bytes,accepted_at,deadline_at,download_progress_at,expected_workload_uid,(SELECT binding FROM station.preinstalled_operation_bindings b WHERE b.operation_id=station.app_operations.operation_id),COALESCE(installation_id::text,'') FROM station.app_operations WHERE station_id=$1 AND status IN ('accepted','running') ORDER BY updated_at,operation_id LIMIT 1 FOR UPDATE SKIP LOCKED`, s.StationID).Scan(&in.OperationId, &in.RequestId, &in.UserId, &in.OrganizationId, &in.StationId, &in.AppId, &in.AppVersion, &in.Action, &currentPhase, &prevDownloaded, &acceptedAt, &deadlineAt, &downloadProgressAt, &in.ExpectedWorkloadUid, &bindingRaw, &in.InstallationId)
+	err = tx.QueryRow(ctx, `SELECT operation_id::text,request_id,user_id::text,organization_id::text,station_id::text,app_id,app_version,action,phase,downloaded_bytes,accepted_at,deadline_at,download_progress_at,expected_workload_uid,(SELECT binding FROM station.preinstalled_operation_bindings b WHERE b.operation_id=station.app_operations.operation_id),COALESCE(installation_id::text,''),purge_data FROM station.app_operations WHERE station_id=$1 AND status IN ('accepted','running') ORDER BY updated_at,operation_id LIMIT 1 FOR UPDATE SKIP LOCKED`, s.StationID).Scan(&in.OperationId, &in.RequestId, &in.UserId, &in.OrganizationId, &in.StationId, &in.AppId, &in.AppVersion, &in.Action, &currentPhase, &prevDownloaded, &acceptedAt, &deadlineAt, &downloadProgressAt, &in.ExpectedWorkloadUid, &bindingRaw, &in.InstallationId, &purgeData)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -74,6 +75,9 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 		progress = timeoutFailureProgress(in.OperationId, currentPhase)
 		isTimeout = true
 	} else {
+		if err := s.prepareOperatorDatabase(ctx, in.AppId, in.Action, false); err != nil {
+			return postponeDispatch(ctx, tx, in.OperationId, err)
+		}
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		if constrained {
@@ -107,6 +111,13 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	progress = normalizeRuntimeProgress(progress)
 	if progress == nil || progress.OperationId != in.OperationId || !validProgress(progress) {
 		return true, errors.New("invalid runtime progress")
+	}
+	// Purge only after Runtime confirms workload removal, never while an
+	// unsuccessful uninstall could leave a live workload using the schema.
+	if progress.Status == "succeeded" && in.Action == "delete" && purgeData {
+		if err := s.prepareOperatorDatabase(ctx, in.AppId, in.Action, true); err != nil {
+			return postponeDispatch(ctx, tx, in.OperationId, err)
+		}
 	}
 	nextDownloadProgressAt := downloadProgressAt
 	if progress.Status == "running" && progress.Phase == "downloading" {

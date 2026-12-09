@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/google/uuid"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -39,8 +40,8 @@ func TestIdentityListenerRequiresExplicitSeparateTLS(t *testing.T) {
 	if _, err := Load(); err == nil {
 		t.Fatal("identity listener accepted absent TLS")
 	}
-	t.Setenv("STATION_IDENTITY_TLS_CERT_FILE", "/controlled/identity.crt")
-	t.Setenv("STATION_IDENTITY_TLS_KEY_FILE", "/controlled/identity.key")
+	t.Setenv("STATION_IDENTITY_TLS_CERT_FILE", filepath.Join(t.TempDir(), "identity.crt"))
+	t.Setenv("STATION_IDENTITY_TLS_KEY_FILE", filepath.Join(t.TempDir(), "identity.key"))
 	if _, err := Load(); err != nil {
 		t.Fatal("explicit TLS configuration refused", err)
 	}
@@ -63,14 +64,15 @@ func TestDesktopRuntimeRequiresExistingExplicitIdentityListener(t *testing.T) {
 	}
 	t.Setenv("STATION_DATABASE_URL", "postgres://localhost/station")
 	t.Setenv("STATION_ID", uuid.Must(uuid.NewV7()).String())
-	t.Setenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE", "/controlled/desktop-runtime.json")
+	runtimePath := filepath.Join(t.TempDir(), "desktop-runtime.json")
+	t.Setenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE", runtimePath)
 	if _, err := Load(); err == nil {
 		t.Fatal("desktop runtime configured without independent TLS listener")
 	}
 	t.Setenv("STATION_IDENTITY_LISTEN_ADDR", "127.0.0.1:5051")
-	t.Setenv("STATION_IDENTITY_TLS_CERT_FILE", "/controlled/identity.crt")
-	t.Setenv("STATION_IDENTITY_TLS_KEY_FILE", "/controlled/identity.key")
-	if c, err := Load(); err != nil || c.DesktopRuntimeFile != "/controlled/desktop-runtime.json" {
+	t.Setenv("STATION_IDENTITY_TLS_CERT_FILE", filepath.Join(t.TempDir(), "identity.crt"))
+	t.Setenv("STATION_IDENTITY_TLS_KEY_FILE", filepath.Join(t.TempDir(), "identity.key"))
+	if c, err := Load(); err != nil || c.DesktopRuntimeFile != runtimePath {
 		t.Fatal("explicit desktop configuration refused")
 	}
 	t.Setenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE", "relative.json")

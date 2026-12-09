@@ -105,7 +105,18 @@ func Provision(ctx context.Context, db Execer, secrets SecretWriter, cfg ConnCon
 	if err != nil {
 		return ProvisionResult{}, err
 	}
-	password, err := GenerateStrongPassword()
+	password := ""
+	if reader, ok := secrets.(interface {
+		ReadPassword(context.Context, string, string) (string, error)
+	}); ok {
+		password, err = reader.ReadPassword(ctx, namespace, secretName)
+		if err != nil {
+			return ProvisionResult{}, errors.New("read operator database secret failed")
+		}
+	}
+	if password == "" {
+		password, err = GenerateStrongPassword()
+	}
 	if err != nil {
 		return ProvisionResult{}, fmt.Errorf("generate password: %w", err)
 	}
