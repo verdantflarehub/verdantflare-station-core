@@ -2,14 +2,17 @@ package operations
 
 import (
 	"context"
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/appstate"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
@@ -481,5 +484,233 @@ func TestSubmitAppCenterV2DatabaseLifecycleAndWorkerDispatch(t *testing.T) {
 		if item.CardKey == "video-minimax-h3-character-swap" && item.State != "not_installed" {
 			t.Fatalf("expected character-swap to converge to not_installed, got %s", item.State)
 		}
+	}
+}
+
+func TestAppCenterViewV2CatalogMetadataChineseGroupsAndSorting(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/control/station/v2/apps.yaml":
+			w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+			_, _ = w.Write([]byte(`schemaVersion: 2
+generatedAt: "2026-12-09T00:00:00Z"
+revision: rev-v2-order
+apps:
+  - appId: project
+    displayName: 项目管理
+    sortOrder: 10
+    groupId: system
+    brand: vf
+    iconRef: ""
+    version: 0.1.74
+    description: 集中管理剧集项目、镜头与资产。
+  - appId: speech-mcp
+    displayName: Speech MCP
+    sortOrder: 1
+    groupId: music
+    brand: vf
+    iconRef: brand:vf
+    version: 0.2.16
+    description: 统一调用角色对白与旁白生成。
+  - appId: music-mcp
+    displayName: Music MCP
+    sortOrder: 0
+    groupId: music
+    brand: vf
+    iconRef: brand:vf
+    version: 0.12.13
+    description: 统一调用音乐生成、分轨与母带全流程。
+  - appId: blender
+    displayName: Blender
+    sortOrder: 5
+    groupId: desktop
+    brand: blender
+    iconRef: ""
+    version: 0.1.25
+    description: 3D 数字片场建模与渲染。
+  - appId: chatgpt
+    displayName: ChatGPT
+    sortOrder: 20
+    groupId: channel
+    brand: vf
+    iconRef: ""
+    version: 0.1.24
+    description: OpenAI 渠道管理。
+  - appId: higgsfield
+    displayName: Higgsfield
+    sortOrder: 10
+    groupId: channel
+    brand: vf
+    iconRef: brand:higgsfield
+    version: 0.5.23
+    description: 管理 Higgsfield 会员授权与用量记录。
+  - appId: video-minimax-h3-character-swap
+    displayName: MiniMax H3 · 角色换人
+    sortOrder: 20
+    groupId: video
+    brand: minimax
+    iconRef: ""
+    version: 0.1.0
+    description: 视频角色主体替换算子。
+  - appId: video-mcp
+    displayName: Video MCP
+    sortOrder: 0
+    groupId: video
+    brand: vf
+    iconRef: brand:vf
+    version: 0.17.120
+    description: 统一视频工具与渠道。
+  - appId: image-sr
+    displayName: Kandinsky ImageSR 2.0
+    sortOrder: 15
+    groupId: image
+    brand: github
+    iconRef: ""
+    version: 0.1.2
+    description: 4K 细节增强超分算子。
+  - appId: image-mcp
+    displayName: Image MCP
+    sortOrder: 0
+    groupId: image
+    brand: vf
+    iconRef: brand:vf
+    version: 0.2.108
+    description: 生成图像、编辑画面与局部重绘。
+`))
+		case strings.HasPrefix(r.URL.Path, "/api/control/station/v2/apps/"):
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/control/station/v2/apps/"), "/")
+			if len(parts) == 3 && parts[1] == "versions" {
+				appID, ver := parts[0], parts[2]
+				man := appcenter.Digest([]string{"manifest", appID, ver})
+				pkg := appcenter.Digest([]string{"package", appID, ver})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"appId": appID, "version": ver, "status": "verified",
+					"chart": map[string]any{
+						"ociRef": "oci://registry.verdantflare.ai/charts/" + appID,
+						"name": appID, "version": ver, "appVersion": ver,
+						"manifestDigest": man, "packageDigest": pkg, "packageSizeBytes": 4096,
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cat, err := catalog.LoadMarket(context.Background(), catalog.MarketConfig{
+		BaseURL: srv.URL, Token: "tok", HTTPClient: srv.Client(),
+	}, nil)
+	if err != nil {
+		t.Fatalf("LoadMarket: %v", err)
+	}
+
+	stationID := uuid.Must(uuid.NewV7()).String()
+	actor := identity.IdentityContext{
+		UserID:         uuid.Must(uuid.NewV7()).String(),
+		OrganizationID: uuid.Must(uuid.NewV7()).String(),
+		StationID:      stationID,
+		Roles:          []string{"admin"},
+		Scopes:         []string{"app:read", "app:manage"},
+	}
+
+	catalogItems := make([]catalog.SnapshotItem, 0, len(cat.Entries()))
+	for _, e := range cat.Entries() {
+		catalogItems = append(catalogItems, catalog.SnapshotItem{
+			Item:       catalog.Item{Entry: e, ModelStatus: "not_required"},
+			Registered: true,
+		})
+	}
+	// Simulate a Hub-disabled residual installed app ("video-minimax-h3-fasth3").
+	instByApp := map[string]Installation{
+		"video-minimax-h3-fasth3": {
+			InstallationID: uuid.Must(uuid.NewV7()).String(),
+			OrganizationID: actor.OrganizationID,
+			StationID:      stationID,
+			AppID:          "video-minimax-h3-fasth3",
+			AppVersion:     "0.1.3",
+			State:          "installed",
+			DesiredState:   "running",
+			Revision:       10,
+		},
+	}
+
+	svc := &Service{StationID: stationID, Catalog: cat}
+	view := svc.projectAppCenterViewV2(
+		actor, "req-v2-order-test", nil,
+		catalogItems, map[string]appstate.MemoryView{}, instByApp,
+		map[string]opRowV2{}, map[string]opRowV2{}, nil,
+	)
+
+	// 1. Validate complete serialized ViewV2 against strict v2/view JSON Schema.
+	rawView, err := json.Marshal(view)
+	if err != nil {
+		t.Fatalf("marshal ViewV2: %v", err)
+	}
+	var decoded appcenter.ViewV2
+	if err := appcenter.Decode(bytes.NewReader(rawView), "v2/view", 1<<20, &decoded); err != nil {
+		t.Fatalf("ViewV2 failed v2/view JSON Schema: %v\nJSON: %s", err, string(rawView))
+	}
+
+	// 2. Verify canonical Chinese group labels and ascending Order (no bogus "apps" group).
+	wantGroups := []appcenter.GroupV2{
+		{ID: "image", Label: "图像", Order: 10},
+		{ID: "music", Label: "音乐", Order: 20},
+		{ID: "video", Label: "视频", Order: 30},
+		{ID: "channel", Label: "渠道管理", Order: 35},
+		{ID: "desktop", Label: "创作工具", Order: 40},
+		{ID: "system", Label: "系统", Order: 50},
+	}
+	if !reflect.DeepEqual(view.Groups, wantGroups) {
+		t.Fatalf("view.Groups = %+v, want %+v", view.Groups, wantGroups)
+	}
+
+	// 3. Verify items strictly ordered by (groupOrder, sortOrder, display.Name, cardKey).
+	var gotOrder []string
+	byKey := map[string]appcenter.CardV2{}
+	for _, it := range view.Items {
+		if err := appcenter.ValidateCardV2Semantics(it); err != nil {
+			t.Fatalf("card %s failed semantics: %v", it.CardKey, err)
+		}
+		gotOrder = append(gotOrder, it.CardKey)
+		byKey[it.CardKey] = it
+	}
+	wantOrder := []string{
+		"image-mcp", "image-sr",
+		"music-mcp", "speech-mcp",
+		"video-mcp", "video-minimax-h3-character-swap", "video-minimax-h3-fasth3",
+		"higgsfield", "chatgpt",
+		"blender",
+		"project",
+	}
+	if !reflect.DeepEqual(gotOrder, wantOrder) {
+		t.Fatalf("view.Items order = %v, want %v", gotOrder, wantOrder)
+	}
+
+	// 4. Verify iconRef fallback (never nil/empty) and full Hub descriptions.
+	for appID, wantIcon := range map[string]string{
+		"image-mcp":                       "brand:vf",
+		"image-sr":                        "brand:github",
+		"music-mcp":                       "brand:vf",
+		"video-minimax-h3-character-swap": "brand:minimax",
+		"video-minimax-h3-fasth3":         "brand:minimax",
+		"higgsfield":                      "brand:higgsfield",
+		"chatgpt":                         "brand:chatgpt",
+		"blender":                         "brand:blender",
+		"project":                         "brand:vf",
+	} {
+		card := byKey[appID]
+		if card.Display.IconRef == nil || *card.Display.IconRef != wantIcon {
+			t.Fatalf("%s iconRef = %v, want %q", appID, card.Display.IconRef, wantIcon)
+		}
+	}
+	if got := byKey["image-sr"].Display.Description; got != "4K 细节增强超分算子。" {
+		t.Fatalf("image-sr description = %q, want Hub description", got)
+	}
+	if got := byKey["music-mcp"].Display.Description; got != "统一调用音乐生成、分轨与母带全流程。" {
+		t.Fatalf("music-mcp description = %q, want Hub description", got)
 	}
 }

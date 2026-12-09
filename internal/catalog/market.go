@@ -356,12 +356,13 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 				}
 			}
 		}
+		so := item.sortOrder
 		entry := Entry{
 			AppID:          item.appID,
 			DisplayName:    item.displayName,
 			GroupID:        item.groupID,
 			Brand:          item.brand,
-			SortOrder:      item.sortOrder,
+			SortOrder:      &so,
 			IconRef:        item.iconRef,
 			Description:    item.description,
 			Capabilities:   item.capabilities,
@@ -385,8 +386,15 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 	}
 
 	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].SortOrder != entries[j].SortOrder {
-			return entries[i].SortOrder < entries[j].SortOrder
+		oi, oj := 1000, 1000
+		if entries[i].SortOrder != nil {
+			oi = *entries[i].SortOrder
+		}
+		if entries[j].SortOrder != nil {
+			oj = *entries[j].SortOrder
+		}
+		if oi != oj {
+			return oi < oj
 		}
 		return entries[i].AppID < entries[j].AppID
 	})

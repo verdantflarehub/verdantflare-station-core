@@ -6,9 +6,110 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
+
+var v2IdentifierPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
+
+// ValidIdentifierV2 reports whether value conforms to the v2 groupId/publisherId/iconRef pattern.
+func ValidIdentifierV2(value string) bool {
+	return v2IdentifierPattern.MatchString(value)
+}
+
+// CanonicalGroupV2 returns the canonical v2 Chinese group definition and order
+// for standard AppCenter groups.
+func CanonicalGroupV2(id string) (GroupV2, bool) {
+	switch id {
+	case "image":
+		return GroupV2{ID: "image", Label: "图像", Order: 10}, true
+	case "music":
+		return GroupV2{ID: "music", Label: "音乐", Order: 20}, true
+	case "video":
+		return GroupV2{ID: "video", Label: "视频", Order: 30}, true
+	case "channel":
+		return GroupV2{ID: "channel", Label: "渠道管理", Order: 35}, true
+	case "desktop":
+		return GroupV2{ID: "desktop", Label: "创作工具", Order: 40}, true
+	case "system":
+		return GroupV2{ID: "system", Label: "系统", Order: 50}, true
+	default:
+		return GroupV2{}, false
+	}
+}
+
+// NonCanonicalGroupV2 orders non-standard groups after all canonical groups.
+func NonCanonicalGroupV2(id string, seq int) GroupV2 {
+	if seq < 0 {
+		seq = 0
+	}
+	order := 1000 + seq
+	if order > 1000000 {
+		order = 1000000
+	}
+	return GroupV2{ID: id, Label: id, Order: order}
+}
+
+// ResolveIconRefV2 returns a schema-valid iconRef, preserving explicit Hub icon_ref
+// values and falling back to deterministic brand:* icons by appID and brand.
+func ResolveIconRefV2(rawIconRef, appID, brand string) *string {
+	if trimmed := strings.TrimSpace(rawIconRef); ValidIdentifierV2(trimmed) {
+		return Text(trimmed)
+	}
+	lowerApp := strings.ToLower(strings.TrimSpace(appID))
+	switch lowerApp {
+	case "chatgpt":
+		return Text("brand:chatgpt")
+	case "grok":
+		return Text("brand:grok")
+	case "google", "google-flow":
+		return Text("brand:google")
+	case "fal":
+		return Text("brand:fal")
+	case "higgsfield":
+		return Text("brand:higgsfield")
+	case "midjourney":
+		return Text("brand:midjourney")
+	case "apimart":
+		return Text("brand:apimart")
+	case "blender":
+		return Text("brand:blender")
+	case "comfyui":
+		return Text("brand:comfyui")
+	}
+	lowerBrand := strings.ToLower(strings.TrimSpace(brand))
+	if lowerBrand == "" && strings.Contains(lowerApp, "minimax") {
+		return Text("brand:minimax")
+	}
+	switch lowerBrand {
+	case "minimax":
+		return Text("brand:minimax")
+	case "github":
+		return Text("brand:github")
+	case "blender":
+		return Text("brand:blender")
+	case "comfyui":
+		return Text("brand:comfyui")
+	case "google":
+		return Text("brand:google")
+	case "chatgpt":
+		return Text("brand:chatgpt")
+	case "grok":
+		return Text("brand:grok")
+	case "fal":
+		return Text("brand:fal")
+	case "higgsfield":
+		return Text("brand:higgsfield")
+	case "midjourney":
+		return Text("brand:midjourney")
+	case "apimart":
+		return Text("brand:apimart")
+	default:
+		return Text("brand:vf")
+	}
+}
 
 const (
 	SchemaVersionV2 = 2
@@ -532,12 +633,14 @@ func computeCardRevisionV2(card CardV2) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// ComputeViewRevisionV2 computes a stable sha256 revision over all cards in a view.
+// ComputeViewRevisionV2 computes a stable sha256 revision over all cards in a view,
+// normalized by CardKey so presentation ordering changes alone remain idempotent.
 func ComputeViewRevisionV2(items []CardV2) string {
 	parts := make([]string, 0, len(items))
 	for _, item := range items {
 		parts = append(parts, item.CardKey+"="+item.Revision)
 	}
+	sort.Strings(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }

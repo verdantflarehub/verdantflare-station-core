@@ -51,7 +51,7 @@ revision: sha256:` + strings.Repeat("c", 64) + `
 items:
   - appId: blender
     displayName: Blender
-    sortOrder: 10
+    sortOrder: 0
     groupId: desktop
     brand: blender
     iconRef: brand:blender
@@ -151,6 +151,13 @@ items:
 	blender, ok := svc.Entry("blender")
 	if !ok || blender.WorkloadName != "blender-manager" || blender.Namespace != "verdantflare-app" || blender.Helm == nil || blender.Helm.ManifestDigest != manifestDigest || blender.Helm.ValuesSource != "deploys/k8s.dev.verdantflarehub.com/verdantflare-app/blender.yaml" {
 		t.Fatalf("unexpected blender entry: %+v", blender)
+	}
+	if blender.SortOrder == nil || *blender.SortOrder != 0 {
+		t.Fatalf("expected sortOrder=0 preserved on blender, got %v", blender.SortOrder)
+	}
+	rawBlender, _ := json.Marshal(blender)
+	if !strings.Contains(string(rawBlender), `"sort_order":0`) {
+		t.Fatalf("expected sort_order:0 serialized in JSON, got %s", string(rawBlender))
 	}
 	// Second refresh should hit 304 Not Modified and not re-fetch versions.
 	if err := svc.RefreshMarket(context.Background()); err != nil {

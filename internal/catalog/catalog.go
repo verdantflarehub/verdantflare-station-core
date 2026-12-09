@@ -33,7 +33,7 @@ type Entry struct {
 	DisplayName    string   `json:"display_name"`
 	GroupID        string   `json:"group_id"`
 	Brand          string   `json:"brand"`
-	SortOrder      int      `json:"sort_order,omitempty"`
+	SortOrder      *int     `json:"sort_order,omitempty"`
 	IconRef        string   `json:"icon_ref,omitempty"`
 	Description    string   `json:"description,omitempty"`
 	Capabilities   []string `json:"capabilities,omitempty"`
@@ -118,6 +118,10 @@ func (s *Service) Entries() []Entry {
 	defer s.mu.RUnlock()
 	entries := make([]Entry, len(s.entries))
 	for i, entry := range s.entries {
+		if entry.SortOrder != nil {
+			so := *entry.SortOrder
+			entry.SortOrder = &so
+		}
 		entry.Models = append([]string{}, entry.Models...)
 		if entry.Capabilities != nil {
 			entry.Capabilities = append([]string{}, entry.Capabilities...)
@@ -169,7 +173,7 @@ func Load(path string, reader Reader) (*Service, error) {
 	ids, targets := map[string]bool{}, map[string]bool{}
 	for _, e := range entries {
 		target := e.Namespace + "/" + e.WorkloadName
-		if !dnsName.MatchString(e.AppID) || len(e.AppID) > 63 || !dnsName.MatchString(e.Namespace) || len(e.Namespace) > 63 || !dnsName.MatchString(e.WorkloadName) || len(e.WorkloadName) > 63 || e.DisplayName == "" || !ValidGroup(e.GroupID) || (e.Version != "" && !version.MatchString(e.Version)) || (e.Version == "" && e.DisabledReason == "") || !ValidBrand(e.Brand) || e.Models == nil || len(e.Images) == 0 || !strings.HasPrefix(e.Source, "deploys/") || strings.Contains(e.Source, "..") || ids[e.AppID] || targets[target] {
+		if !dnsName.MatchString(e.AppID) || len(e.AppID) > 63 || !dnsName.MatchString(e.Namespace) || len(e.Namespace) > 63 || !dnsName.MatchString(e.WorkloadName) || len(e.WorkloadName) > 63 || e.DisplayName == "" || !ValidGroup(e.GroupID) || (e.SortOrder != nil && (*e.SortOrder < 0 || *e.SortOrder > 1000000)) || (e.Version != "" && !version.MatchString(e.Version)) || (e.Version == "" && e.DisabledReason == "") || !ValidBrand(e.Brand) || e.Models == nil || len(e.Images) == 0 || !strings.HasPrefix(e.Source, "deploys/") || strings.Contains(e.Source, "..") || ids[e.AppID] || targets[target] {
 			return nil, errors.New("invalid catalog entry")
 		}
 		for _, im := range e.Images {

@@ -20,6 +20,21 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 )
 
+type opRowV2 struct {
+	OperationID     string
+	AppID           string
+	Action          string
+	Status          string
+	Phase           string
+	DownloadedBytes int64
+	TotalBytes      *int64
+	ErrorCode       *string
+	ErrorMessage    *string
+	AcceptedAt      *time.Time
+	DeadlineAt      *time.Time
+	UpdatedAt       time.Time
+}
+
 // AppCenterViewV2 projects the v2 AppCenter list view strictly from DB facts
 // and cached observations. It never blocks waiting for a live K8s/HTTP probe.
 func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityContext, requestID string, syncHub *appstate.SyncHubV2) (appcenter.ViewV2, error) {
@@ -62,22 +77,8 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 		return empty, appcenter.ErrLimit
 	}
 
-	type opRow struct {
-		OperationID     string
-		AppID           string
-		Action          string
-		Status          string
-		Phase           string
-		DownloadedBytes int64
-		TotalBytes      *int64
-		ErrorCode       *string
-		ErrorMessage    *string
-		AcceptedAt      *time.Time
-		DeadlineAt      *time.Time
-		UpdatedAt       time.Time
-	}
-	activeByApp := map[string]opRow{}
-	lastByApp := map[string]opRow{}
+	activeByApp := map[string]opRowV2{}
+	lastByApp := map[string]opRowV2{}
 	opRows, err := tx.Query(ctx, `SELECT operation_id::text,app_id,action,status,phase,downloaded_bytes,total_bytes,error_code,error_message,accepted_at,deadline_at,updated_at
  FROM station.app_operations
  WHERE station_id=$1
@@ -92,7 +93,7 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 		return empty, appcenter.ErrUnavailable
 	}
 	for opRows.Next() {
-		var r opRow
+		var r opRowV2
 		if scanErr := opRows.Scan(&r.OperationID, &r.AppID, &r.Action, &r.Status, &r.Phase, &r.DownloadedBytes, &r.TotalBytes, &r.ErrorCode, &r.ErrorMessage, &r.AcceptedAt, &r.DeadlineAt, &r.UpdatedAt); scanErr != nil {
 			opRows.Close()
 			return empty, appcenter.ErrUnavailable
@@ -135,6 +136,20 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 		return empty, appcenter.ErrUnavailable
 	}
 
+	return s.projectAppCenterViewV2(user, requestID, syncHub, catalogItems, views, instByApp, activeByApp, lastByApp, forceBases), nil
+}
+
+func (s *Service) projectAppCenterViewV2(
+	user identity.IdentityContext,
+	requestID string,
+	syncHub *appstate.SyncHubV2,
+	catalogItems []catalog.SnapshotItem,
+	views map[string]appstate.MemoryView,
+	instByApp map[string]Installation,
+	activeByApp map[string]opRowV2,
+	lastByApp map[string]opRowV2,
+	forceBases map[string]forceBasis,
+) appcenter.ViewV2 {
 	var syncedAtStr *string
 	stale := true
 	probeFails := map[string]int{}
@@ -150,19 +165,30 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 
 	canManage := slices.Contains(user.Roles, "admin") && slices.Contains(user.Scopes, "app:manage")
 	groupSet := map[string]appcenter.GroupV2{}
-	items := make([]appcenter.CardV2, 0, len(catalogItems)+len(instByApp))
+	nonCanonicalGroupSeq := 0
+	type rankedCardV2 struct {
+		card      appcenter.CardV2
+		sortOrder int
+	}
+	rankedItems := make([]rankedCardV2, 0, len(catalogItems)+len(instByApp))
 	seenApps := map[string]bool{}
 
-	projectAppCard := func(appID, gid, displayName, description, brand, iconRef, candidateVersion string, registered, unboundOccupant bool) {
+	projectAppCard := func(appID, gid, displayName, description, brand, iconRef, candidateVersion string, sortOrder *int, registered, unboundOccupant bool) {
 		if appID == "" || seenApps[appID] {
 			return
 		}
 		seenApps[appID] = true
-		if gid == "" {
-			gid = "apps"
+		gid = strings.TrimSpace(gid)
+		if gid == "" || !appcenter.ValidIdentifierV2(gid) {
+			gid = inferAppGroupIDV2(appID)
 		}
 		if _, ok := groupSet[gid]; !ok {
-			groupSet[gid] = appcenter.GroupV2{ID: gid, Label: gid, Order: len(groupSet) + 1}
+			if std, isStd := appcenter.CanonicalGroupV2(gid); isStd {
+				groupSet[gid] = std
+			} else {
+				groupSet[gid] = appcenter.NonCanonicalGroupV2(gid, nonCanonicalGroupSeq)
+				nonCanonicalGroupSeq++
+			}
 		}
 		name := strings.TrimSpace(displayName)
 		if name == "" {
@@ -174,10 +200,12 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 			desc = name
 		}
 		desc = truncateRunesV2(desc, 2000)
-		pub := strings.TrimSpace(brand)
-		if pub == "" {
+		rawBrand := strings.TrimSpace(brand)
+		pub := rawBrand
+		if pub == "" || !appcenter.ValidIdentifierV2(pub) {
 			pub = "verdantflare"
 		}
+		resolvedIcon := appcenter.ResolveIconRefV2(iconRef, appID, rawBrand)
 		cand := ""
 		if registered {
 			cand = strings.TrimSpace(candidateVersion)
@@ -191,7 +219,7 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 				Description:  desc,
 				GroupID:      gid,
 				PublisherID:  pub,
-				IconRef:      appcenter.Text(strings.TrimSpace(iconRef)),
+				IconRef:      resolvedIcon,
 				ResourceTags: []string{},
 			},
 			Installed:             installed,
@@ -280,33 +308,66 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 				}
 			}
 		}
-		items = append(items, appcenter.ProjectCardV2(in))
+		ord := 1000
+		if sortOrder != nil {
+			ord = *sortOrder
+		}
+		rankedItems = append(rankedItems, rankedCardV2{card: appcenter.ProjectCardV2(in), sortOrder: ord})
 	}
 
 	for _, entry := range catalogItems {
 		if !entry.Registered {
 			continue
 		}
-		projectAppCard(entry.AppID, entry.GroupID, entry.DisplayName, entry.Description, entry.Brand, entry.IconRef, entry.Version, true, false)
+		projectAppCard(entry.AppID, entry.GroupID, entry.DisplayName, entry.Description, entry.Brand, entry.IconRef, entry.Version, entry.SortOrder, true, false)
 	}
 	for _, entry := range catalogItems {
 		if entry.Registered {
 			continue
 		}
-		projectAppCard(entry.AppID, entry.GroupID, entry.DisplayName, entry.Description, entry.Brand, entry.IconRef, "", false, entry.Deployment.UID != "")
+		projectAppCard(entry.AppID, entry.GroupID, entry.DisplayName, entry.Description, entry.Brand, entry.IconRef, "", entry.SortOrder, false, entry.Deployment.UID != "")
 	}
 	for appID := range instByApp {
-		projectAppCard(appID, "apps", appID, appID, "verdantflare", "", "", false, false)
+		projectAppCard(appID, "", appID, appID, "", "", "", nil, false, false)
 	}
 
-	sort.Slice(items, func(i, j int) bool { return items[i].CardKey < items[j].CardKey })
 	groups := make([]appcenter.GroupV2, 0, len(groupSet))
 	for _, g := range groupSet {
 		groups = append(groups, g)
 	}
-	sort.Slice(groups, func(i, j int) bool { return groups[i].ID < groups[j].ID })
-	for i := range groups {
-		groups[i].Order = i + 1
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].Order != groups[j].Order {
+			return groups[i].Order < groups[j].Order
+		}
+		return groups[i].ID < groups[j].ID
+	})
+
+	groupOrderOf := func(gid string) int {
+		if g, ok := groupSet[gid]; ok {
+			return g.Order
+		}
+		return 1000001
+	}
+	sort.SliceStable(rankedItems, func(i, j int) bool {
+		a, b := rankedItems[i], rankedItems[j]
+		ga, gb := groupOrderOf(a.card.Display.GroupID), groupOrderOf(b.card.Display.GroupID)
+		if ga != gb {
+			return ga < gb
+		}
+		if a.card.Display.GroupID != b.card.Display.GroupID {
+			return a.card.Display.GroupID < b.card.Display.GroupID
+		}
+		if a.sortOrder != b.sortOrder {
+			return a.sortOrder < b.sortOrder
+		}
+		if a.card.Display.Name != b.card.Display.Name {
+			return a.card.Display.Name < b.card.Display.Name
+		}
+		return a.card.CardKey < b.card.CardKey
+	})
+	items := make([]appcenter.CardV2, len(rankedItems))
+	for i := range rankedItems {
+		items[i] = rankedItems[i].card
 	}
 
 	return appcenter.ViewV2{
@@ -319,7 +380,7 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 		Stale:         stale,
 		Groups:        groups,
 		Items:         items,
-	}, nil
+	}
 }
 
 // SubmitAppCenterV2 processes a v2 lifecycle command following the fixed admission
@@ -472,6 +533,26 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 		Replayed:      replayed,
 		DeadlineAt:    deadline.UTC().Format(time.RFC3339),
 	}, nil
+}
+
+func inferAppGroupIDV2(appID string) string {
+	lower := strings.ToLower(strings.TrimSpace(appID))
+	switch {
+	case strings.HasPrefix(lower, "image-"), lower == "tryon":
+		return "image"
+	case strings.HasPrefix(lower, "music-"), strings.HasPrefix(lower, "speech-"):
+		return "music"
+	case strings.HasPrefix(lower, "video-"):
+		return "video"
+	case slices.Contains([]string{"chatgpt", "grok", "google", "google-flow", "fal", "higgsfield", "midjourney", "apimart"}, lower):
+		return "channel"
+	case slices.Contains([]string{"blender", "comfyui", "photocraft", "viewer"}, lower), strings.HasPrefix(lower, "world-"):
+		return "desktop"
+	case slices.Contains([]string{"project", "world", "resources", "network"}, lower):
+		return "system"
+	default:
+		return "apps"
+	}
 }
 
 func truncateRunesV2(s string, maxRunes int) string {

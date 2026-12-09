@@ -179,3 +179,54 @@ func TestProjectCardV2StatesAndRules(t *testing.T) {
 		t.Fatalf("expected timed_out projection, got %+v", last)
 	}
 }
+
+func TestCanonicalGroupsIconFallbackAndViewRevisionInvarianceV2(t *testing.T) {
+	wantGroups := []struct {
+		id    string
+		label string
+		order int
+	}{
+		{"image", "图像", 10},
+		{"music", "音乐", 20},
+		{"video", "视频", 30},
+		{"channel", "渠道管理", 35},
+		{"desktop", "创作工具", 40},
+		{"system", "系统", 50},
+	}
+	for _, tc := range wantGroups {
+		g, ok := CanonicalGroupV2(tc.id)
+		if !ok || g.ID != tc.id || g.Label != tc.label || g.Order != tc.order {
+			t.Fatalf("CanonicalGroupV2(%q) = (%+v, %v), want (%s, %s, %d)", tc.id, g, ok, tc.id, tc.label, tc.order)
+		}
+	}
+	nonStd := NonCanonicalGroupV2("custom", 0)
+	if nonStd.Order < 1000 {
+		t.Fatalf("expected non-canonical group order >= 1000, got %d", nonStd.Order)
+	}
+
+	for _, tc := range []struct {
+		raw, appID, brand, want string
+	}{
+		{"brand:higgsfield", "higgsfield", "vf", "brand:higgsfield"},
+		{"", "chatgpt", "vf", "brand:chatgpt"},
+		{"", "google-flow", "vf", "brand:google"},
+		{"", "blender", "vf", "brand:blender"},
+		{"", "comfyui", "vf", "brand:comfyui"},
+		{"", "image-sr", "github", "brand:github"},
+		{"", "video-minimax-h3-character-swap", "minimax", "brand:minimax"},
+		{"", "video-minimax-h3-fasth3", "", "brand:minimax"},
+		{"", "image-mcp", "vf", "brand:vf"},
+		{"", "unknown-app", "", "brand:vf"},
+	} {
+		got := ResolveIconRefV2(tc.raw, tc.appID, tc.brand)
+		if got == nil || *got != tc.want {
+			t.Fatalf("ResolveIconRefV2(%q,%q,%q) = %v, want %q", tc.raw, tc.appID, tc.brand, got, tc.want)
+		}
+	}
+
+	c1 := ProjectCardV2(CardV2Input{CardKey: "b-app", AppID: "b-app", Display: DisplayV2{Name: "B", Description: "B", GroupID: "video", PublisherID: "vf", IconRef: Text("brand:vf")}})
+	c2 := ProjectCardV2(CardV2Input{CardKey: "a-app", AppID: "a-app", Display: DisplayV2{Name: "A", Description: "A", GroupID: "image", PublisherID: "vf", IconRef: Text("brand:vf")}})
+	if ComputeViewRevisionV2([]CardV2{c1, c2}) != ComputeViewRevisionV2([]CardV2{c2, c1}) {
+		t.Fatal("ComputeViewRevisionV2 must be invariant to slice ordering")
+	}
+}
