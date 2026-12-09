@@ -22,6 +22,7 @@ type Installation struct {
 	StationID       string    `json:"station_id"`
 	OrganizationID  string    `json:"organization_id"`
 	State           string    `json:"state"`
+	DesiredState    string    `json:"desired_state"`
 	Revision        int64     `json:"revision"`
 	LastOperationID string    `json:"last_operation_id"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -68,12 +69,29 @@ func legacyVersionAdoption(trusted bool, action, state string, bound bool) bool 
 	return trusted && action == "adopt" && state == "installed" && !bound
 }
 
-func bindInstallationOperation(ctx context.Context, tx pgx.Tx, installationID, operationID string) error {
+func desiredStateForAction(action string) string {
+	switch action {
+	case "stop":
+		return "stopped"
+	case "install", "start", "restart", "adopt":
+		return "running"
+	default:
+		return ""
+	}
+}
+
+func bindInstallationOperation(ctx context.Context, tx pgx.Tx, installationID, operationID string, action ...string) error {
 	if installationID == "" {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE station.app_operations SET installation_id=$2 WHERE operation_id=$1`, operationID, installationID); err != nil {
 		return err
+	}
+	if len(action) > 0 {
+		if desired := desiredStateForAction(action[0]); desired != "" {
+			_, err := tx.Exec(ctx, `UPDATE station.app_installations SET last_operation_id=$2,desired_state=$3,revision=revision+1,updated_at=now() WHERE installation_id=$1`, installationID, operationID, desired)
+			return err
+		}
 	}
 	_, err := tx.Exec(ctx, `UPDATE station.app_installations SET last_operation_id=$2,revision=revision+1,updated_at=now() WHERE installation_id=$1`, installationID, operationID)
 	return err
@@ -156,11 +174,11 @@ func recordInstallationProgress(ctx context.Context, tx pgx.Tx, operationID, act
 	return err
 }
 
-const installationColumns = `installation_id::text,app_id,app_version,station_id::text,organization_id::text,state,revision,COALESCE(last_operation_id::text,''),created_at,updated_at`
+const installationColumns = `installation_id::text,app_id,app_version,station_id::text,organization_id::text,state,desired_state,revision,COALESCE(last_operation_id::text,''),created_at,updated_at`
 
 func scanInstallation(row interface{ Scan(...any) error }) (Installation, error) {
 	var i Installation
-	err := row.Scan(&i.InstallationID, &i.AppID, &i.AppVersion, &i.StationID, &i.OrganizationID, &i.State, &i.Revision, &i.LastOperationID, &i.CreatedAt, &i.UpdatedAt)
+	err := row.Scan(&i.InstallationID, &i.AppID, &i.AppVersion, &i.StationID, &i.OrganizationID, &i.State, &i.DesiredState, &i.Revision, &i.LastOperationID, &i.CreatedAt, &i.UpdatedAt)
 	return i, err
 }
 

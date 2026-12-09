@@ -1,0 +1,61 @@
+{
+  "valid": [
+    {
+      "schemaVersion": 2,
+      "type": "snapshot",
+      "revision": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "cause": "periodic",
+      "emittedAt": "2026-12-08T06:01:30Z"
+    },
+    {
+      "schemaVersion": 2,
+      "type": "snapshot",
+      "revision": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "cause": "operation_terminal",
+      "emittedAt": "2026-12-08T06:02:00Z"
+    },
+    {
+      "schemaVersion": 2,
+      "type": "progress",
+      "cardKey": "latentsync",
+      "appId": "latentsync",
+      "progress": {
+        "operationId": "01937a2b-0000-7000-8000-000000000005",
+        "verb": "installing",
+        "stepIndex": 1,
+        "step": "downloading",
+        "downloadedBytes": 1073741824,
+        "totalBytes": 4294967296,
+        "startedAt": "2026-12-08T06:00:00Z",
+        "deadlineAt": "2026-12-08T06:30:00Z"
+      },
+      "emittedAt": "2026-12-08T06:00:07Z"
+    }
+  ],
+  "invalid": [
+    {
+      "schemaVersion": 2,
+      "type": "snapshot",
+      "revision": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "cause": "background_poll",
+      "emittedAt": "2026-12-08T06:01:30Z"
+    },
+    {
+      "schemaVersion": 2,
+      "type": "progress",
+      "cardKey": "latentsync",
+      "appId": "latentsync",
+      "progress": {
+        "operationId": "01937a2b-0000-7000-8000-000000000005",
+        "verb": "installing",
+        "stepIndex": 1,
+        "step": "checking",
+        "downloadedBytes": 1073741824,
+        "totalBytes": 4294967296,
+        "startedAt": "2026-12-08T06:00:00Z",
+        "deadlineAt": "2026-12-08T06:30:00Z"
+      },
+      "emittedAt": "2026-12-08T06:00:07Z"
+    }
+  ]
+}

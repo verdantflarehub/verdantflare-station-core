@@ -1,0 +1,332 @@
+{
+  "schemaVersion": 2,
+  "requestId": "req-view-0001",
+  "scope": {
+    "userId": "01937a2b-0000-7000-8000-0000000000a1",
+    "organizationId": "01937a2b-0000-7000-8000-0000000000a2",
+    "stationId": "01937a2b-0000-7000-8000-0000000000a3",
+    "authorizationEpoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "revision": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "generatedAt": "2026-12-08T06:00:05Z",
+  "syncedAt": "2026-12-08T06:00:00Z",
+  "stale": false,
+  "groups": [
+    {
+      "id": "image",
+      "label": "Image",
+      "order": 1
+    },
+    {
+      "id": "video",
+      "label": "Video",
+      "order": 2
+    },
+    {
+      "id": "channels",
+      "label": "渠道管理",
+      "order": 3
+    }
+  ],
+  "items": [
+    {
+      "cardKey": "photocraft",
+      "appId": "photocraft",
+      "revision": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "display": {
+        "name": "PhotoCraft",
+        "description": "PhotoCraft 示例",
+        "groupId": "image",
+        "publisherId": "verdantflare",
+        "iconRef": null,
+        "resourceTags": [],
+        "quality": "known"
+      },
+      "installedVersion": null,
+      "candidateVersion": "0.2.0",
+      "updateAvailable": false,
+      "state": "not_installed",
+      "stateReason": null,
+      "stateMessage": null,
+      "desiredState": null,
+      "progress": null,
+      "lastOperation": null,
+      "actions": [
+        {
+          "kind": "install",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "primary",
+          "variant": "default"
+        }
+      ]
+    },
+    {
+      "cardKey": "image-sr",
+      "appId": "image-sr",
+      "revision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "display": {
+        "name": "Kandinsky ImageSR 2.0",
+        "description": "Kandinsky ImageSR 2.0 示例",
+        "groupId": "image",
+        "publisherId": "verdantflare",
+        "iconRef": null,
+        "resourceTags": [],
+        "quality": "known"
+      },
+      "installedVersion": "0.3.1",
+      "candidateVersion": "0.3.2",
+      "updateAvailable": true,
+      "state": "running",
+      "stateReason": null,
+      "stateMessage": null,
+      "desiredState": "running",
+      "progress": null,
+      "lastOperation": {
+        "operationId": "01937a2b-0000-7000-8000-000000000002",
+        "action": "upgrade",
+        "result": "failed",
+        "reasonCode": "IMAGE_PULL_FAILED",
+        "message": "上次更新失败：镜像拉取超时，已回滚到 0.3.1",
+        "finishedAt": "2026-12-08T05:40:00Z"
+      },
+      "actions": [
+        {
+          "kind": "open",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "primary",
+          "variant": "default"
+        },
+        {
+          "kind": "upgrade",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "inline",
+          "variant": "default",
+          "options": {
+            "forceConfirmation": false
+          }
+        },
+        {
+          "kind": "restart",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "menu",
+          "variant": "default"
+        },
+        {
+          "kind": "stop",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "menu",
+          "variant": "default"
+        },
+        {
+          "kind": "remove",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "menu",
+          "variant": "default",
+          "options": {
+            "purgeDataAvailable": true
+          }
+        }
+      ]
+    },
+    {
+      "cardKey": "moss-image",
+      "appId": "moss-image",
+      "revision": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "display": {
+        "name": "MOSS Image",
+        "description": "MOSS Image 示例",
+        "groupId": "image",
+        "publisherId": "verdantflare",
+        "iconRef": null,
+        "resourceTags": [],
+        "quality": "known"
+      },
+      "installedVersion": "1.0.0",
+      "candidateVersion": null,
+      "updateAvailable": false,
+      "state": "stopped",
+      "stateReason": null,
+      "stateMessage": null,
+      "desiredState": "stopped",
+      "progress": null,
+      "lastOperation": null,
+      "actions": [
+        {
+          "kind": "open",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "primary",
+          "variant": "default"
+        },
+        {
+          "kind": "start",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "inline",
+          "variant": "default"
+        },
+        {
+          "kind": "remove",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "menu",
+          "variant": "default",
+          "options": {
+            "purgeDataAvailable": true
+          }
+        }
+      ]
+    },
+    {
+      "cardKey": "midjourney",
+      "appId": "midjourney",
+      "revision": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "display": {
+        "name": "Midjourney",
+        "description": "Midjourney 示例",
+        "groupId": "channels",
+        "publisherId": "verdantflare",
+        "iconRef": null,
+        "resourceTags": [],
+        "quality": "known"
+      },
+      "installedVersion": "0.4.0",
+      "candidateVersion": null,
+      "updateAvailable": false,
+      "state": "abnormal",
+      "stateReason": "START_TIMEOUT",
+      "stateMessage": "启动超时：180 秒内探活未通过",
+      "desiredState": "running",
+      "progress": null,
+      "lastOperation": {
+        "operationId": "01937a2b-0000-7000-8000-000000000004",
+        "action": "restart",
+        "result": "timed_out",
+        "reasonCode": "OPERATION_TIMEOUT",
+        "message": "重启超过截止时间",
+        "finishedAt": "2026-12-08T05:59:10Z"
+      },
+      "actions": [
+        {
+          "kind": "open",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "primary",
+          "variant": "default"
+        },
+        {
+          "kind": "restart",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "inline",
+          "variant": "default"
+        },
+        {
+          "kind": "stop",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "menu",
+          "variant": "default"
+        },
+        {
+          "kind": "remove",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "menu",
+          "variant": "default",
+          "options": {
+            "purgeDataAvailable": false
+          }
+        }
+      ]
+    },
+    {
+      "cardKey": "latentsync",
+      "appId": "latentsync",
+      "revision": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "display": {
+        "name": "LatentSync",
+        "description": "LatentSync 示例",
+        "groupId": "video",
+        "publisherId": "verdantflare",
+        "iconRef": null,
+        "resourceTags": [],
+        "quality": "known"
+      },
+      "installedVersion": null,
+      "candidateVersion": "0.1.0",
+      "updateAvailable": false,
+      "state": "processing",
+      "stateReason": null,
+      "stateMessage": null,
+      "desiredState": null,
+      "progress": {
+        "operationId": "01937a2b-0000-7000-8000-000000000005",
+        "verb": "installing",
+        "stepIndex": 1,
+        "step": "downloading",
+        "downloadedBytes": 1073741824,
+        "totalBytes": 4294967296,
+        "startedAt": "2026-12-08T06:00:00Z",
+        "deadlineAt": "2026-12-08T06:30:00Z"
+      },
+      "lastOperation": null,
+      "actions": []
+    },
+    {
+      "cardKey": "face-fusion",
+      "appId": "face-fusion",
+      "revision": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "display": {
+        "name": "Face-Fusion",
+        "description": "Face-Fusion 示例",
+        "groupId": "image",
+        "publisherId": "verdantflare",
+        "iconRef": null,
+        "resourceTags": [],
+        "quality": "known"
+      },
+      "installedVersion": "0.5.0",
+      "candidateVersion": null,
+      "updateAvailable": false,
+      "state": "abnormal",
+      "stateReason": "INSTALL_INCOMPLETE",
+      "stateMessage": "安装未完成：部分资源残留",
+      "desiredState": "running",
+      "progress": null,
+      "lastOperation": null,
+      "actions": [
+        {
+          "kind": "open",
+          "enabled": false,
+          "reasonCode": "INSTALL_INCOMPLETE",
+          "placement": "primary",
+          "variant": "default"
+        },
+        {
+          "kind": "install",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "inline",
+          "variant": "retry"
+        },
+        {
+          "kind": "remove",
+          "enabled": true,
+          "reasonCode": null,
+          "placement": "menu",
+          "variant": "default",
+          "options": {
+            "purgeDataAvailable": true
+          }
+        }
+      ]
+    }
+  ]
+}

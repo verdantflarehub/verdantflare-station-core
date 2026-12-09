@@ -167,7 +167,25 @@ func TestOperationDeadlineAndTimeout(t *testing.T) {
 		t.Fatal("non-v7 uuid should not trigger deadline timeout")
 	}
 	p := timeoutFailureProgress(id.String(), "completed")
-	if !validProgress(p) || p.Phase != "checking" || p.ErrorCode != "SERVICE_UNAVAILABLE" {
+	if !validProgress(p) || p.Phase != "checking" || p.ErrorCode != "OPERATION_TIMEOUT" {
 		t.Fatalf("unexpected timeout failure progress: %+v", p)
+	}
+	deadline := created.Add(60 * time.Second)
+	if operationExpired(id.String(), "stop", "stopping", &deadline, nil, created.Add(59*time.Second)) {
+		t.Fatal("persisted deadline expired early")
+	}
+	if !operationExpired(id.String(), "stop", "stopping", &deadline, nil, created.Add(60*time.Second)) {
+		t.Fatal("persisted deadline did not expire at boundary")
+	}
+	longDeadline := created.Add(30 * time.Minute)
+	dlProgress := created.Add(10 * time.Second)
+	if operationExpired(id.String(), "install", "downloading", &longDeadline, &dlProgress, created.Add(129*time.Second)) {
+		t.Fatal("download stall triggered early")
+	}
+	if !operationExpired(id.String(), "install", "downloading", &longDeadline, &dlProgress, created.Add(131*time.Second)) {
+		t.Fatal("download stall did not trigger after 120s")
+	}
+	if operationExpired(id.String(), "install", "installing", &longDeadline, &dlProgress, created.Add(131*time.Second)) {
+		t.Fatal("download stall should not apply outside downloading phase")
 	}
 }

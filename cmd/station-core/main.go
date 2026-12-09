@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appstate"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/config"
@@ -173,6 +174,52 @@ func run() int {
 	ops := &operations.Service{Pool: pool, Catalog: appCatalog, StationID: c.StationID}
 	appStates := &appstate.Service{Pool: pool, StationID: c.StationID, Catalog: appCatalog}
 	ops.AppStates = appStates
+	appCenterSyncV2 := appstate.NewSyncHubV2(func(scanCtx context.Context) ([]appstate.ProbeResult, string, error) {
+		revs, revErr := appStates.NotificationRevisions(scanCtx)
+		if revErr != nil {
+			return nil, "", revErr
+		}
+		var rev string
+		for _, v := range revs {
+			if rev == "" || v < rev {
+				rev = v
+			}
+		}
+		if rev == "" {
+			rev = appcenter.ComputeViewRevisionV2(nil)
+		} else {
+			rev = appcenter.Digest([]string{rev})
+		}
+		return nil, rev, nil
+	})
+	ops.OnOperationProgress = func(op operations.Operation) {
+		stepIdx, step := appcenter.MapPhaseToStep(op.Phase)
+		startedAt := op.UpdatedAt
+		if op.AcceptedAt != nil {
+			startedAt = *op.AcceptedAt
+		}
+		deadlineAt := startedAt.Add(30 * time.Minute)
+		if op.DeadlineAt != nil {
+			deadlineAt = *op.DeadlineAt
+		}
+		appCenterSyncV2.NotifyOperationProgress(op.OrganizationID, op.AppID, op.AppID, appcenter.ProgressV2{
+			OperationID:     op.OperationID,
+			Verb:            appcenter.MapActionToVerb(op.Action),
+			StepIndex:       stepIdx,
+			Step:            step,
+			DownloadedBytes: op.Download.DownloadedBytes,
+			TotalBytes:      op.Download.TotalBytes,
+			StartedAt:       startedAt.UTC().Format(time.RFC3339),
+			DeadlineAt:      deadlineAt.UTC().Format(time.RFC3339),
+		})
+	}
+	ops.OnOperationTerminal = func(op operations.Operation) {
+		appCenterSyncV2.NotifyOperationTerminal(op.OrganizationID, op.OperationID, appcenter.Digest([]string{op.OperationID, op.Status, op.UpdatedAt.UTC().Format(time.RFC3339Nano)}))
+	}
+	sweeperCtx, stopSweeper := context.WithCancel(ctx)
+	sweeperDone := make(chan struct{})
+	go func() { defer close(sweeperDone); ops.RunSweeper(sweeperCtx, logger) }()
+	defer func() { stopSweeper(); <-sweeperDone }()
 	appStateCollector, err := appstate.LoadCollectors(os.Getenv("STATION_APP_STATE_COLLECTOR_REGISTRY"), os.Getenv, appStates, []string{
 		c.BootstrapToken, os.Getenv("STATION_APP_TRANSITION_CONTROL_TOKEN"), os.Getenv("STATION_INSTANCE_CONTROL_TOKEN"), os.Getenv("STATION_BLENDER_CONTROL_TOKEN"), os.Getenv("STATION_APP_INSTALLATION_COMFYUI_TOKEN"), os.Getenv("STATION_NETWORK_TOKEN"), os.Getenv("STATION_RESOURCES_TOKEN"), os.Getenv("STATION_MARKET_CATALOG_TOKEN"), os.Getenv("STATION_GPU_SCHEDULER_TOKEN"),
 	})
@@ -343,7 +390,7 @@ func run() int {
 		logger.Error("invalid_business_identity_configuration")
 		return 1
 	}
-	server := &http.Server{Addr: c.Listen, Handler: &gateway.Server{AppStates: appStates, AppStateCollector: appStateCollector, Identity: service, BusinessIdentity: businessIdentity, BootstrapToken: c.BootstrapToken, Logger: logger, Catalog: appCatalog, Operations: ops, Telemetry: telemetryService, BlenderControl: blenderControl, GPUSchedulerControl: gpuSchedulerControl, ModelCacheControl: modelCacheControl, ModelStore: modelStore, Egress: egressService, AppAccess: appAccess, InstallationAccess: installationAccess}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Addr: c.Listen, Handler: &gateway.Server{AppStates: appStates, AppStateCollector: appStateCollector, AppCenterSyncV2: appCenterSyncV2, Identity: service, BusinessIdentity: businessIdentity, BootstrapToken: c.BootstrapToken, Logger: logger, Catalog: appCatalog, Operations: ops, Telemetry: telemetryService, BlenderControl: blenderControl, GPUSchedulerControl: gpuSchedulerControl, ModelCacheControl: modelCacheControl, ModelStore: modelStore, Egress: egressService, AppAccess: appAccess, InstallationAccess: installationAccess}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	defer server.Close()
 	var identityServer *http.Server

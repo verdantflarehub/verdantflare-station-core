@@ -57,6 +57,7 @@ type StationHealth struct {
 type Server struct {
 	AppStates           *appstate.Service
 	AppStateCollector   *appstate.CollectorHandler
+	AppCenterSyncV2     *appstate.SyncHubV2
 	Identity            *identity.Service
 	BusinessIdentity    *identity.BusinessService
 	BootstrapToken      string
@@ -221,7 +222,7 @@ func bearer(r *http.Request) string {
 	return parts[1]
 }
 func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
-	w := &responseWriter{ResponseWriter: original, appCenter: strings.HasPrefix(r.URL.Path, "/appcenter/v1/")}
+	w := &responseWriter{ResponseWriter: original, appCenter: strings.HasPrefix(r.URL.Path, "/appcenter/v1/") || strings.HasPrefix(r.URL.Path, "/appcenter/v2/")}
 	started := time.Now()
 	requestID := r.Header.Get("X-Request-ID")
 	valid := requestID == "" || requestIDPattern.MatchString(requestID)
@@ -261,6 +262,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		"/appcenter/v1/facts":                              "GET",
 		"/appcenter/v1/commands":                           "POST",
 		"/appcenter/v1/operations":                         "GET",
+		"/appcenter/v2/view":                               "GET",
+		"/appcenter/v2/events":                             "GET",
+		"/appcenter/v2/refresh":                            "POST",
+		"/appcenter/v2/commands":                           "POST",
 		"/internal/v1/app-installations/authorize":         "POST",
 		"/internal/v1/app-installations/authorize-worker":  "POST",
 		"/preinstalled/commands":                           "POST",
@@ -530,6 +535,22 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	if route == "/appcenter/v1/operations" {
 		s.serveAppCenterOperations(w, r, ctx, requestID, user)
+		return
+	}
+	if route == "/appcenter/v2/view" {
+		s.serveAppCenterV2View(w, r, ctx, requestID, user)
+		return
+	}
+	if route == "/appcenter/v2/events" {
+		s.serveAppCenterV2Events(w, r, ctx, requestID, user)
+		return
+	}
+	if route == "/appcenter/v2/refresh" {
+		s.serveAppCenterV2Refresh(w, r, ctx, requestID, user)
+		return
+	}
+	if route == "/appcenter/v2/commands" {
+		s.serveAppCenterV2Command(w, r, ctx, requestID, user)
 		return
 	}
 	if strings.HasPrefix(route, "/preinstalled/") {

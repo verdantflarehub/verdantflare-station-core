@@ -2167,5 +2167,1187 @@
         }
       }
     ]
+  },
+  "station://contracts/appcenter-v2/command": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "station://contracts/appcenter-v2/command",
+    "title": "AppCenterCommandV2",
+    "description": "生命周期命令。open 不走本命令，沿用 v1 统一打开流程。",
+    "$defs": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "const": 2
+          },
+          "requestId": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/identifier"
+          },
+          "idempotencyKey": {
+            "description": "客户端在内存生成；网络失败用同一键重试。同键同摘要重放返回原操作，同键异摘要返回 IDEMPOTENCY_CONFLICT。",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          },
+          "cardKey": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/identifier"
+          },
+          "action": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/lifecycleAction"
+          },
+          "expectedRevision": {
+            "description": "提交时卡片的 revision；与 Core 当前卡片不一致返回 STALE_REVISION。",
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/revision"
+          },
+          "targetVersion": {
+            "anyOf": [
+              {
+                "$ref": "station://contracts/appcenter-v2/common#/$defs/version"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "purgeData": {
+                "description": "D3：仅 remove 可用；true 时同时删除任务台账 schema，默认 false 只撤销数据库登录。",
+                "type": "boolean"
+              },
+              "force": {
+                "description": "仅 upgrade 可用，用户已确认强制更新。",
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "requestId",
+          "idempotencyKey",
+          "cardKey",
+          "action",
+          "expectedRevision",
+          "targetVersion"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "install",
+                    "upgrade"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "targetVersion": {
+                  "$ref": "station://contracts/appcenter-v2/common#/$defs/version"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "targetVersion": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "remove"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "options": {
+                  "not": {
+                    "required": [
+                      "purgeData"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "upgrade"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "options": {
+                  "not": {
+                    "required": [
+                      "force"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "accepted": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "const": 2
+          },
+          "status": {
+            "const": "accepted"
+          },
+          "operationId": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/uuid"
+          },
+          "replayed": {
+            "description": "同幂等键重放时为 true，返回原操作。",
+            "type": "boolean"
+          },
+          "deadlineAt": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/timestamp"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "status",
+          "operationId",
+          "replayed",
+          "deadlineAt"
+        ],
+        "additionalProperties": false
+      },
+      "rejected": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "const": 2
+          },
+          "status": {
+            "const": "rejected"
+          },
+          "httpStatus": {
+            "enum": [
+              400,
+              403,
+              409,
+              422
+            ]
+          },
+          "code": {
+            "enum": [
+              "INVALID_ARGUMENT",
+              "PERMISSION_DENIED",
+              "OPERATION_IN_PROGRESS",
+              "STALE_REVISION",
+              "IDEMPOTENCY_CONFLICT",
+              "ACTION_NOT_ALLOWED"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "activeOperationId": {
+            "description": "OPERATION_IN_PROGRESS 时为正在执行的操作。",
+            "anyOf": [
+              {
+                "$ref": "station://contracts/appcenter-v2/common#/$defs/uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "status",
+          "httpStatus",
+          "code",
+          "message",
+          "activeOperationId"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "code": {
+                  "enum": [
+                    "OPERATION_IN_PROGRESS",
+                    "STALE_REVISION",
+                    "IDEMPOTENCY_CONFLICT"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "httpStatus": {
+                  "const": 409
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "code": {
+                  "const": "OPERATION_IN_PROGRESS"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "activeOperationId": {
+                  "$ref": "station://contracts/appcenter-v2/common#/$defs/uuid"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "activeOperationId": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/accepted"
+          },
+          {
+            "$ref": "#/$defs/rejected"
+          }
+        ]
+      }
+    }
+  },
+  "station://contracts/appcenter-v2/common": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "station://contracts/appcenter-v2/common",
+    "title": "AppCenterV2Common",
+    "$defs": {
+      "identifier": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+      },
+      "uuid": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "revision": {
+        "type": "string",
+        "pattern": "^sha256:[a-f0-9]{64}$"
+      },
+      "timestamp": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "Z$"
+      },
+      "version": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]*$"
+      },
+      "state": {
+        "description": "四个稳态与一个过渡态。",
+        "enum": [
+          "not_installed",
+          "running",
+          "stopped",
+          "abnormal",
+          "processing"
+        ]
+      },
+      "stateReason": {
+        "description": "仅 state=abnormal 时出现的原因码。",
+        "enum": [
+          "START_TIMEOUT",
+          "PROBE_FAILED",
+          "UPGRADE_FAILED",
+          "INSTALL_INCOMPLETE",
+          "STOP_FAILED",
+          "BINDING_CONFLICT"
+        ]
+      },
+      "desiredState": {
+        "description": "管理员期望状态，由 Core 持久化；未安装时为 null。",
+        "enum": [
+          "running",
+          "stopped"
+        ]
+      },
+      "lifecycleAction": {
+        "description": "会产生 Core 操作记录的六个生命周期动作。",
+        "enum": [
+          "install",
+          "upgrade",
+          "start",
+          "stop",
+          "restart",
+          "remove"
+        ]
+      },
+      "actionKind": {
+        "description": "卡片七个操作：六个生命周期动作加打开。",
+        "enum": [
+          "install",
+          "open",
+          "upgrade",
+          "start",
+          "stop",
+          "restart",
+          "remove"
+        ]
+      },
+      "verb": {
+        "description": "过渡态展示动词，与生命周期动作一一对应。",
+        "enum": [
+          "installing",
+          "upgrading",
+          "starting",
+          "stopping",
+          "restarting",
+          "removing"
+        ]
+      },
+      "step": {
+        "description": "粗步骤：1 下载中、2 部署中、3 等待启动。",
+        "enum": [
+          "downloading",
+          "deploying",
+          "waiting_start"
+        ]
+      },
+      "progress": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "verb": {
+            "$ref": "#/$defs/verb"
+          },
+          "stepIndex": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "step": {
+            "$ref": "#/$defs/step"
+          },
+          "downloadedBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalBytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startedAt": {
+            "$ref": "#/$defs/timestamp"
+          },
+          "deadlineAt": {
+            "$ref": "#/$defs/timestamp"
+          }
+        },
+        "required": [
+          "operationId",
+          "verb",
+          "stepIndex",
+          "step",
+          "downloadedBytes",
+          "totalBytes",
+          "startedAt",
+          "deadlineAt"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "stepIndex": {
+                  "const": 1
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "step": {
+                  "const": "downloading"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "stepIndex": {
+                  "const": 2
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "step": {
+                  "const": "deploying"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "stepIndex": {
+                  "const": 3
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "step": {
+                  "const": "waiting_start"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "lastOperation": {
+        "description": "最近一次操作的只读附注，不改变稳态。",
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "action": {
+            "$ref": "#/$defs/lifecycleAction"
+          },
+          "result": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "timed_out"
+            ]
+          },
+          "reasonCode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finishedAt": {
+            "$ref": "#/$defs/timestamp"
+          }
+        },
+        "required": [
+          "operationId",
+          "action",
+          "result",
+          "reasonCode",
+          "message",
+          "finishedAt"
+        ],
+        "additionalProperties": false
+      },
+      "action": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/actionKind"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "reasonCode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "placement": {
+            "description": "D1 方案 A：已安装卡片 open 恒为 primary；已停止的 start、异常的 restart 为 inline。",
+            "enum": [
+              "primary",
+              "inline",
+              "menu"
+            ]
+          },
+          "variant": {
+            "description": "install 的 retry（安装不完整）或 adopt（归属冲突）语义。",
+            "enum": [
+              "default",
+              "retry",
+              "adopt"
+            ]
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "purgeDataAvailable": {
+                "description": "D3：remove 可提供“移除并清除数据”显式选项。",
+                "type": "boolean"
+              },
+              "forceConfirmation": {
+                "description": "upgrade 遇冲突时需二次确认的强制更新。",
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "kind",
+          "enabled",
+          "reasonCode",
+          "placement",
+          "variant"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "remove"
+                }
+              }
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "options"
+                ],
+                "properties": {
+                  "options": {
+                    "required": [
+                      "purgeDataAvailable"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "upgrade"
+                }
+              }
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "options"
+                ],
+                "properties": {
+                  "options": {
+                    "required": [
+                      "forceConfirmation"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "install"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "variant": {
+                  "const": "default"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "card": {
+        "type": "object",
+        "properties": {
+          "cardKey": {
+            "$ref": "#/$defs/identifier"
+          },
+          "appId": {
+            "$ref": "#/$defs/identifier"
+          },
+          "revision": {
+            "$ref": "#/$defs/revision"
+          },
+          "display": {
+            "$ref": "station://contracts/appcenter-v1/common#/$defs/display"
+          },
+          "installedVersion": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/version"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidateVersion": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/version"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updateAvailable": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/$defs/state"
+          },
+          "stateReason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/stateReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stateMessage": {
+            "description": "异常时的一句人话原因。",
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desiredState": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/desiredState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/progress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastOperation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/lastOperation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/action"
+            },
+            "maxItems": 7,
+            "allOf": [
+              {
+                "contains": {
+                  "properties": {
+                    "kind": {
+                      "const": "install"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "kind": {
+                      "const": "open"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "kind": {
+                      "const": "upgrade"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "kind": {
+                      "const": "start"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "kind": {
+                      "const": "stop"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "kind": {
+                      "const": "restart"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "kind": {
+                      "const": "remove"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
+              }
+            ]
+          }
+        },
+        "required": [
+          "cardKey",
+          "appId",
+          "revision",
+          "display",
+          "installedVersion",
+          "candidateVersion",
+          "updateAvailable",
+          "state",
+          "stateReason",
+          "stateMessage",
+          "desiredState",
+          "progress",
+          "lastOperation",
+          "actions"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "abnormal"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "stateReason": {
+                  "$ref": "#/$defs/stateReason"
+                },
+                "stateMessage": {
+                  "type": "string"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "stateReason": {
+                  "type": "null"
+                },
+                "stateMessage": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "processing"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "progress": {
+                  "$ref": "#/$defs/progress"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "progress": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "not_installed"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "installedVersion": {
+                  "type": "null"
+                },
+                "desiredState": {
+                  "type": "null"
+                },
+                "updateAvailable": {
+                  "const": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "enum": [
+                    "running",
+                    "stopped"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "installedVersion": {
+                  "$ref": "#/$defs/version"
+                },
+                "desiredState": {
+                  "$ref": "#/$defs/desiredState"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "running"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "desiredState": {
+                  "const": "running"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "stopped"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "desiredState": {
+                  "const": "stopped"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "abnormal"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "desiredState": {
+                  "$ref": "#/$defs/desiredState"
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "stateReason": {
+                        "enum": [
+                          "INSTALL_INCOMPLETE",
+                          "BINDING_CONFLICT"
+                        ]
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "installedVersion": {
+                        "$ref": "#/$defs/version"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "station://contracts/appcenter-v2/events": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "station://contracts/appcenter-v2/events",
+    "title": "AppCenterEventV2",
+    "description": "SSE data 负载。snapshot 只提示修订号，客户端收到后拉取一次 view；progress 只修补单卡，不触发 view 拉取。",
+    "oneOf": [
+      {
+        "$ref": "#/$defs/snapshot"
+      },
+      {
+        "$ref": "#/$defs/progress"
+      }
+    ],
+    "$defs": {
+      "snapshot": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "const": 2
+          },
+          "type": {
+            "const": "snapshot"
+          },
+          "revision": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/revision"
+          },
+          "cause": {
+            "enum": [
+              "periodic",
+              "first_subscriber",
+              "manual_refresh",
+              "operation_terminal"
+            ]
+          },
+          "emittedAt": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/timestamp"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "type",
+          "revision",
+          "cause",
+          "emittedAt"
+        ],
+        "additionalProperties": false
+      },
+      "progress": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "const": 2
+          },
+          "type": {
+            "const": "progress"
+          },
+          "cardKey": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/identifier"
+          },
+          "appId": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/identifier"
+          },
+          "progress": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/progress"
+          },
+          "emittedAt": {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/timestamp"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "type",
+          "cardKey",
+          "appId",
+          "progress",
+          "emittedAt"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "station://contracts/appcenter-v2/view": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "station://contracts/appcenter-v2/view",
+    "title": "AppCenterViewV2",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "const": 2
+      },
+      "requestId": {
+        "$ref": "station://contracts/appcenter-v2/common#/$defs/identifier"
+      },
+      "scope": {
+        "$ref": "station://contracts/appcenter-v1/common#/$defs/scope"
+      },
+      "revision": {
+        "$ref": "station://contracts/appcenter-v2/common#/$defs/revision"
+      },
+      "generatedAt": {
+        "$ref": "station://contracts/appcenter-v2/common#/$defs/timestamp"
+      },
+      "syncedAt": {
+        "description": "最近一次探活扫描完成时间；从未扫描时为 null。",
+        "anyOf": [
+          {
+            "$ref": "station://contracts/appcenter-v2/common#/$defs/timestamp"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "stale": {
+        "description": "快照超过 180 秒有效期时为 true，由视图顶部统一提示，卡片保留最后已知状态。",
+        "type": "boolean"
+      },
+      "groups": {
+        "type": "array",
+        "items": {
+          "$ref": "station://contracts/appcenter-v1/common#/$defs/group"
+        },
+        "maxItems": 64
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "station://contracts/appcenter-v2/common#/$defs/card"
+        },
+        "maxItems": 1000
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "requestId",
+      "scope",
+      "revision",
+      "generatedAt",
+      "syncedAt",
+      "stale",
+      "groups",
+      "items"
+    ],
+    "additionalProperties": false
   }
 }

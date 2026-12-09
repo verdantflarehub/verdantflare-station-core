@@ -1,0 +1,118 @@
+{
+  "requests": {
+    "valid": [
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-stop",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "stop",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": null
+      },
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-upgrade",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "upgrade",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": "0.3.2",
+        "options": {
+          "force": true
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-remove",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "remove",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": null,
+        "options": {
+          "purgeData": true
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-install",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "install",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": "0.2.0"
+      }
+    ],
+    "invalid": [
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-stop",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "stop",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": null,
+        "options": {
+          "purgeData": true
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-upgrade",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "upgrade",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": null
+      },
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-restart",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "restart",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": "0.3.2"
+      },
+      {
+        "schemaVersion": 2,
+        "requestId": "req-cmd-open",
+        "idempotencyKey": "kkkkkkkkkkkkkkkkkkkkkkkk",
+        "cardKey": "image-sr",
+        "action": "open",
+        "expectedRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "targetVersion": null
+      }
+    ]
+  },
+  "responses": {
+    "valid": [
+      {
+        "schemaVersion": 2,
+        "status": "accepted",
+        "operationId": "01937a2b-0000-7000-8000-000000000010",
+        "replayed": false,
+        "deadlineAt": "2026-12-08T06:03:00Z"
+      },
+      {
+        "schemaVersion": 2,
+        "status": "rejected",
+        "httpStatus": 409,
+        "code": "OPERATION_IN_PROGRESS",
+        "message": "该应用已有操作进行中",
+        "activeOperationId": "01937a2b-0000-7000-8000-000000000010"
+      }
+    ],
+    "invalid": [
+      {
+        "schemaVersion": 2,
+        "status": "rejected",
+        "httpStatus": 422,
+        "code": "OPERATION_IN_PROGRESS",
+        "message": "x",
+        "activeOperationId": null
+      }
+    ]
+  }
+}

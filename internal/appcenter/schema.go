@@ -39,6 +39,20 @@ var schemas = sync.OnceValues(func() (map[string]*jsonschema.Schema, error) {
 		}
 		result[name] = s
 	}
+	v2Refs := map[string]string{
+		"v2/view":             "station://contracts/appcenter-v2/view",
+		"v2/events":           "station://contracts/appcenter-v2/events",
+		"v2/card":             "station://contracts/appcenter-v2/common#/$defs/card",
+		"v2/command-request":  "station://contracts/appcenter-v2/command#/$defs/request",
+		"v2/command-response": "station://contracts/appcenter-v2/command#/$defs/response",
+	}
+	for key, ref := range v2Refs {
+		s, err := c.Compile(ref)
+		if err != nil {
+			return nil, err
+		}
+		result[key] = s
+	}
 	return result, nil
 })
 

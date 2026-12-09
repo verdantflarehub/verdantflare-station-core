@@ -26,7 +26,9 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	in := &pb.AppRequest{}
 	var bindingRaw []byte
 	var currentPhase string
-	err = tx.QueryRow(ctx, `SELECT operation_id::text,request_id,user_id::text,organization_id::text,station_id::text,app_id,app_version,action,phase,expected_workload_uid,(SELECT binding FROM station.preinstalled_operation_bindings b WHERE b.operation_id=station.app_operations.operation_id),COALESCE(installation_id::text,'') FROM station.app_operations WHERE station_id=$1 AND status IN ('accepted','running') ORDER BY updated_at,operation_id LIMIT 1 FOR UPDATE SKIP LOCKED`, s.StationID).Scan(&in.OperationId, &in.RequestId, &in.UserId, &in.OrganizationId, &in.StationId, &in.AppId, &in.AppVersion, &in.Action, &currentPhase, &in.ExpectedWorkloadUid, &bindingRaw, &in.InstallationId)
+	var prevDownloaded int64
+	var acceptedAt, deadlineAt, downloadProgressAt *time.Time
+	err = tx.QueryRow(ctx, `SELECT operation_id::text,request_id,user_id::text,organization_id::text,station_id::text,app_id,app_version,action,phase,downloaded_bytes,accepted_at,deadline_at,download_progress_at,expected_workload_uid,(SELECT binding FROM station.preinstalled_operation_bindings b WHERE b.operation_id=station.app_operations.operation_id),COALESCE(installation_id::text,'') FROM station.app_operations WHERE station_id=$1 AND status IN ('accepted','running') ORDER BY updated_at,operation_id LIMIT 1 FOR UPDATE SKIP LOCKED`, s.StationID).Scan(&in.OperationId, &in.RequestId, &in.UserId, &in.OrganizationId, &in.StationId, &in.AppId, &in.AppVersion, &in.Action, &currentPhase, &prevDownloaded, &acceptedAt, &deadlineAt, &downloadProgressAt, &in.ExpectedWorkloadUid, &bindingRaw, &in.InstallationId)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -66,8 +68,11 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	}
 	var progress *pb.AppProgress
 	var callErr error
-	if operationTimedOut(in.OperationId, in.Action, time.Now().UTC()) {
+	isTimeout := false
+	now := time.Now().UTC()
+	if operationExpired(in.OperationId, in.Action, currentPhase, deadlineAt, downloadProgressAt, now) {
 		progress = timeoutFailureProgress(in.OperationId, currentPhase)
+		isTimeout = true
 	} else {
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -89,8 +94,9 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 				}
 				progress = &pb.AppProgress{OperationId: in.OperationId, Status: "failed", Phase: "checking", ErrorCode: code, ErrorMessage: message}
 			default:
-				if operationTimedOut(in.OperationId, in.Action, time.Now().UTC()) {
+				if operationExpired(in.OperationId, in.Action, currentPhase, deadlineAt, downloadProgressAt, time.Now().UTC()) {
 					progress = timeoutFailureProgress(in.OperationId, currentPhase)
+					isTimeout = true
 				} else {
 					// Touch only scheduling time so one offline/slow app cannot starve the queue.
 					return postponeDispatch(ctx, tx, in.OperationId, callErr)
@@ -102,14 +108,54 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	if progress == nil || progress.OperationId != in.OperationId || !validProgress(progress) {
 		return true, errors.New("invalid runtime progress")
 	}
-	_, err = tx.Exec(ctx, `UPDATE station.app_operations SET status=$2,phase=$3,downloaded_bytes=$4,total_bytes=$5,error_code=NULLIF($6,''),error_message=NULLIF($7,''),updated_at=now() WHERE operation_id=$1`, in.OperationId, progress.Status, progress.Phase, progress.DownloadedBytes, progress.TotalBytes, progress.ErrorCode, progress.ErrorMessage)
+	nextDownloadProgressAt := downloadProgressAt
+	if progress.Status == "running" && progress.Phase == "downloading" {
+		if currentPhase != "downloading" || progress.DownloadedBytes > prevDownloaded || nextDownloadProgressAt == nil {
+			t := time.Now().UTC()
+			nextDownloadProgressAt = &t
+		}
+	}
+	var tag interface{ RowsAffected() int64 }
+	if isTimeout {
+		tag, err = tx.Exec(ctx, `UPDATE station.app_operations SET status=$2,phase=$3,downloaded_bytes=$4,total_bytes=$5,error_code=NULLIF($6,''),error_message=NULLIF($7,''),updated_at=now() WHERE operation_id=$1 AND status IN ('accepted','running')`, in.OperationId, progress.Status, progress.Phase, progress.DownloadedBytes, progress.TotalBytes, progress.ErrorCode, progress.ErrorMessage)
+	} else {
+		// Drop late Runtime progress once the persisted deadline has passed.
+		tag, err = tx.Exec(ctx, `UPDATE station.app_operations SET status=$2,phase=$3,downloaded_bytes=$4,total_bytes=$5,download_progress_at=$6,error_code=NULLIF($7,''),error_message=NULLIF($8,''),updated_at=now() WHERE operation_id=$1 AND status IN ('accepted','running') AND (deadline_at IS NULL OR deadline_at > now())`, in.OperationId, progress.Status, progress.Phase, progress.DownloadedBytes, progress.TotalBytes, nextDownloadProgressAt, progress.ErrorCode, progress.ErrorMessage)
+	}
 	if err != nil {
 		return true, err
+	}
+	if tag.RowsAffected() == 0 {
+		// Operation already finalized or deadline elapsed before commit; drop late progress.
+		return true, tx.Commit(ctx)
 	}
 	if err = recordInstallationProgress(ctx, tx, in.OperationId, in.Action, progress.Status); err != nil {
 		return true, err
 	}
-	return true, tx.Commit(ctx)
+	if err = tx.Commit(ctx); err != nil {
+		return true, err
+	}
+	s.notifyOperationUpdate(Operation{
+		RequestID:          in.RequestId,
+		OperationID:        in.OperationId,
+		OrganizationID:     in.OrganizationId,
+		StationID:          in.StationId,
+		AppID:              in.AppId,
+		AppVersion:         in.AppVersion,
+		Action:             in.Action,
+		Status:             progress.Status,
+		Phase:              progress.Phase,
+		AcceptedAt:         acceptedAt,
+		DeadlineAt:         deadlineAt,
+		DownloadProgressAt: nextDownloadProgressAt,
+		Download: struct {
+			DownloadedBytes int64    `json:"downloaded_bytes"`
+			TotalBytes      *int64   `json:"total_bytes"`
+			Percent         *float64 `json:"percent"`
+		}{DownloadedBytes: progress.DownloadedBytes, TotalBytes: progress.TotalBytes},
+		UpdatedAt: time.Now().UTC(),
+	})
+	return true, nil
 }
 
 func operationDeadline(action string) time.Duration {
@@ -144,13 +190,118 @@ func safeFailurePhase(phase string) string {
 	}
 }
 
+const downloadStallTimeout = 120 * time.Second
+
+func operationExpired(operationID, action, phase string, deadlineAt, downloadProgressAt *time.Time, now time.Time) bool {
+	if phase == "downloading" && downloadProgressAt != nil && now.After(downloadProgressAt.Add(downloadStallTimeout)) {
+		return true
+	}
+	if deadlineAt != nil {
+		return !now.Before(*deadlineAt)
+	}
+	return operationTimedOut(operationID, action, now)
+}
+
 func timeoutFailureProgress(operationID, currentPhase string) *pb.AppProgress {
 	return &pb.AppProgress{
 		OperationId:  operationID,
 		Status:       "failed",
 		Phase:        safeFailurePhase(currentPhase),
-		ErrorCode:    "SERVICE_UNAVAILABLE",
+		ErrorCode:    "OPERATION_TIMEOUT",
 		ErrorMessage: "operation timed out waiting for runtime completion",
+	}
+}
+
+func (s *Service) notifyOperationUpdate(op Operation) {
+	if s == nil {
+		return
+	}
+	if op.Status == "succeeded" || op.Status == "failed" {
+		if s.OnOperationTerminal != nil {
+			s.OnOperationTerminal(op)
+		}
+		return
+	}
+	if op.Status == "running" && s.OnOperationProgress != nil {
+		s.OnOperationProgress(op)
+	}
+}
+
+// SweepExpired transitions overdue active operations to failed/OPERATION_TIMEOUT
+// independently of SSE subscribers or Runtime RPC availability.
+func (s *Service) SweepExpired(ctx context.Context) (int, error) {
+	if s == nil || s.Pool == nil {
+		return 0, nil
+	}
+	swept := 0
+	for {
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return swept, err
+		}
+		var op Operation
+		err = tx.QueryRow(ctx, `SELECT operation_id::text,request_id,organization_id::text,station_id::text,app_id,app_version,action,phase,accepted_at,deadline_at,download_progress_at
+ FROM station.app_operations
+ WHERE station_id=$1
+   AND status IN ('accepted','running')
+   AND (
+     (deadline_at IS NOT NULL AND deadline_at <= now())
+     OR (phase = 'downloading' AND download_progress_at IS NOT NULL AND download_progress_at + interval '120 seconds' <= now())
+   )
+ ORDER BY deadline_at NULLS LAST, operation_id
+ LIMIT 1
+ FOR UPDATE SKIP LOCKED`, s.StationID).Scan(&op.OperationID, &op.RequestID, &op.OrganizationID, &op.StationID, &op.AppID, &op.AppVersion, &op.Action, &op.Phase, &op.AcceptedAt, &op.DeadlineAt, &op.DownloadProgressAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			_ = tx.Rollback(context.Background())
+			return swept, nil
+		}
+		if err != nil {
+			_ = tx.Rollback(context.Background())
+			return swept, err
+		}
+		phase := safeFailurePhase(op.Phase)
+		tag, err := tx.Exec(ctx, `UPDATE station.app_operations SET status='failed',phase=$2,error_code='OPERATION_TIMEOUT',error_message='operation timed out waiting for runtime completion',updated_at=now() WHERE operation_id=$1 AND status IN ('accepted','running')`, op.OperationID, phase)
+		if err != nil {
+			_ = tx.Rollback(context.Background())
+			return swept, err
+		}
+		if tag.RowsAffected() == 1 {
+			if err = recordInstallationProgress(ctx, tx, op.OperationID, op.Action, "failed"); err != nil {
+				_ = tx.Rollback(context.Background())
+				return swept, err
+			}
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return swept, err
+		}
+		if tag.RowsAffected() == 1 {
+			swept++
+			op.Status = "failed"
+			op.Phase = phase
+			op.UpdatedAt = time.Now().UTC()
+			s.notifyOperationUpdate(op)
+		}
+	}
+}
+
+// RunSweeper runs SweepExpired every 5 seconds regardless of active SSE clients.
+func (s *Service) RunSweeper(ctx context.Context, logger *slog.Logger) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			step, cancel := context.WithTimeout(ctx, 5*time.Second)
+			count, err := s.SweepExpired(step)
+			cancel()
+			if err != nil && ctx.Err() == nil && logger != nil {
+				logger.Warn("operation_deadline_sweep_failed", "error", err.Error())
+			} else if count > 0 && logger != nil {
+				logger.Info("operation_deadline_swept", "count", count)
+			}
+		}
 	}
 }
 
@@ -185,7 +336,7 @@ func validProgress(p *pb.AppProgress) bool {
 	case "succeeded":
 		return p.Phase == "completed" && p.ErrorCode == "" && p.ErrorMessage == ""
 	case "failed":
-		return p.Phase != "completed" && p.ErrorMessage != "" && (p.ErrorCode == "INVALID_ARGUMENT" || p.ErrorCode == "NOT_FOUND" || p.ErrorCode == "CONFLICT" || p.ErrorCode == "SERVICE_UNAVAILABLE" || p.ErrorCode == "INTERNAL" || p.ErrorCode == "PERMISSION_DENIED")
+		return p.Phase != "completed" && p.ErrorMessage != "" && (p.ErrorCode == "INVALID_ARGUMENT" || p.ErrorCode == "NOT_FOUND" || p.ErrorCode == "CONFLICT" || p.ErrorCode == "SERVICE_UNAVAILABLE" || p.ErrorCode == "INTERNAL" || p.ErrorCode == "PERMISSION_DENIED" || p.ErrorCode == "OPERATION_TIMEOUT")
 	case "running":
 		return p.Phase != "completed" && p.ErrorCode == "" && p.ErrorMessage == ""
 	}

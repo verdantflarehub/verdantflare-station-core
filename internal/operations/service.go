@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appstate"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
@@ -14,8 +15,23 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/releasebinding"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
 	"slices"
+	"strings"
 	"time"
 )
+
+// ErrOperationInProgress indicates that an active operation or transition
+// already exists for the target app. It matches identity.Conflict for v1 callers.
+type ErrOperationInProgress struct {
+	ActiveOperationID string
+}
+
+func (e *ErrOperationInProgress) Error() string {
+	return "operation already in progress"
+}
+
+func (e *ErrOperationInProgress) Is(target error) bool {
+	return target == identity.Conflict
+}
 
 type Command struct {
 	ExpectedWorkloadUID string `json:"expected_workload_uid,omitempty"`
@@ -43,8 +59,11 @@ type Operation struct {
 		TotalBytes      *int64   `json:"total_bytes"`
 		Percent         *float64 `json:"percent"`
 	} `json:"download"`
-	Error     any       `json:"error"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Error              any        `json:"error"`
+	AcceptedAt         *time.Time `json:"accepted_at,omitempty"`
+	DeadlineAt         *time.Time `json:"deadline_at,omitempty"`
+	DownloadProgressAt *time.Time `json:"download_progress_at,omitempty"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 type Service struct {
 	ForwardRecoveryRuntime     TransitionRuntime
@@ -58,6 +77,8 @@ type Service struct {
 	AppCenterRuntime           pb.AppCenterRuntimeClient
 	AppCenterAdmissionSource   *AppCenterAdmissionSource
 	SnapshotInstallationLookup func(ctx context.Context, orgID, stationID, appID string) (Installation, error)
+	OnOperationProgress        func(op Operation)
+	OnOperationTerminal        func(op Operation)
 }
 
 func (s *Service) Submit(ctx context.Context, u identity.IdentityContext, c Command) (Operation, error) {
@@ -167,13 +188,17 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,21))`, s.StationID+":"+c.AppID); e != nil {
 		return o, e
 	}
-	var busy bool
-	e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM station.app_operations WHERE station_id=$1 AND app_id=$2 AND status IN ('accepted','running')) OR EXISTS(SELECT 1 FROM station.app_installation_transitions WHERE station_id=$1 AND app_id=$2 AND status NOT IN ('succeeded','failed'))`, s.StationID, c.AppID).Scan(&busy)
-	if e != nil {
-		return o, e
+	var activeID string
+	e = tx.QueryRow(ctx, `SELECT operation_id::text FROM (
+ SELECT operation_id, updated_at FROM station.app_operations WHERE station_id=$1 AND app_id=$2 AND status IN ('accepted','running')
+ UNION ALL
+ SELECT operation_id, updated_at FROM station.app_installation_transitions WHERE station_id=$1 AND app_id=$2 AND status NOT IN ('succeeded','failed')
+ ) active ORDER BY updated_at DESC LIMIT 1`, s.StationID, c.AppID).Scan(&activeID)
+	if e == nil {
+		return o, &ErrOperationInProgress{ActiveOperationID: activeID}
 	}
-	if busy {
-		return o, identity.Conflict
+	if !errors.Is(e, pgx.ErrNoRows) {
+		return o, e
 	}
 	installationID, e := reserveInstallation(ctx, tx, u, c, preinstalled, execution.AdoptionInstallationID)
 	if e != nil {
@@ -181,6 +206,8 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	}
 	oid := uuid.Must(uuid.NewV7())
 	now := time.Now().UTC()
+	acceptedAt := now
+	deadlineAt := now.Add(operationDeadline(c.Action))
 	phase = "checking"
 	if c.Action == "stop" || c.Action == "delete" {
 		phase = "stopping"
@@ -192,14 +219,43 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	if constrained != nil {
 		forceBasisID = constrained.Expected.ForceBasisOperationID
 	}
-	_, e = tx.Exec(ctx, `INSERT INTO station.app_operations(operation_id,request_id,user_id,organization_id,station_id,app_id,app_version,action,status,phase,idempotency_key,request_hash,expected_workload_uid,force_basis_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'accepted',$9,$10,$11,$12,$13)`, oid, c.RequestID, u.UserID, u.OrganizationID, s.StationID, c.AppID, c.AppVersion, c.Action, phase, c.IdempotencyKey, sum[:], c.ExpectedWorkloadUID, forceBasisID)
-	if forceBasisConflict(e) {
-		return o, ErrForceBasisStale
-	}
-	if e != nil {
+	if _, e = tx.Exec(ctx, `SAVEPOINT op_insert`); e != nil {
 		return o, e
 	}
-	if e = bindInstallationOperation(ctx, tx, installationID, oid.String()); e != nil {
+	_, e = tx.Exec(ctx, `INSERT INTO station.app_operations(operation_id,request_id,user_id,organization_id,station_id,app_id,app_version,action,status,phase,idempotency_key,request_hash,expected_workload_uid,force_basis_operation_id,accepted_at,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'accepted',$9,$10,$11,$12,$13,$14,$15)`, oid, c.RequestID, u.UserID, u.OrganizationID, s.StationID, c.AppID, c.AppVersion, c.Action, phase, c.IdempotencyKey, sum[:], c.ExpectedWorkloadUID, forceBasisID, acceptedAt, deadlineAt)
+	if e != nil {
+		if forceBasisConflict(e) {
+			return o, ErrForceBasisStale
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(e, &pgErr) && pgErr.Code == "23505" {
+			if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT op_insert`); rbErr != nil {
+				return o, e
+			}
+			if pgErr.ConstraintName == "app_operations_one_active" {
+				var existingActive string
+				_ = tx.QueryRow(ctx, `SELECT operation_id::text FROM station.app_operations WHERE station_id=$1 AND app_id=$2 AND status IN ('accepted','running') LIMIT 1`, s.StationID, c.AppID).Scan(&existingActive)
+				return o, &ErrOperationInProgress{ActiveOperationID: existingActive}
+			}
+			if strings.Contains(pgErr.ConstraintName, "idempotency") {
+				if qErr := tx.QueryRow(ctx, `SELECT operation_id::text,request_hash,request_id FROM station.app_operations WHERE user_id=$1 AND organization_id=$2 AND station_id=$3 AND idempotency_key=$4`, u.UserID, u.OrganizationID, s.StationID, c.IdempotencyKey).Scan(&id, &old, &originalRequestID); qErr == nil {
+					if string(old) != string(sum[:]) {
+						return o, identity.Conflict
+					}
+					o, qErr = read(ctx, tx, u, s.StationID, id)
+					if qErr != nil {
+						return o, qErr
+					}
+					return o, tx.Commit(ctx)
+				}
+			}
+		}
+		return o, e
+	}
+	if _, e = tx.Exec(ctx, `RELEASE SAVEPOINT op_insert`); e != nil {
+		return o, e
+	}
+	if e = bindInstallationOperation(ctx, tx, installationID, oid.String(), c.Action); e != nil {
 		return o, e
 	}
 	if constrained != nil {
@@ -220,11 +276,20 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	if e != nil {
 		return o, e
 	}
-	o = Operation{c.RequestID, oid.String(), u.OrganizationID, s.StationID, c.AppID, c.AppVersion, c.Action, "accepted", phase, struct {
-		DownloadedBytes int64    `json:"downloaded_bytes"`
-		TotalBytes      *int64   `json:"total_bytes"`
-		Percent         *float64 `json:"percent"`
-	}{}, nil, now}
+	o = Operation{
+		RequestID:      c.RequestID,
+		OperationID:    oid.String(),
+		OrganizationID: u.OrganizationID,
+		StationID:      s.StationID,
+		AppID:          c.AppID,
+		AppVersion:     c.AppVersion,
+		Action:         c.Action,
+		Status:         "accepted",
+		Phase:          phase,
+		AcceptedAt:     &acceptedAt,
+		DeadlineAt:     &deadlineAt,
+		UpdatedAt:      now,
+	}
 	return o, tx.Commit(ctx)
 }
 
@@ -261,7 +326,7 @@ type querier interface {
 func read(ctx context.Context, db querier, u identity.IdentityContext, stationID, id string) (Operation, error) {
 	var o Operation
 	var code, message *string
-	err := db.QueryRow(ctx, `SELECT request_id,operation_id::text,organization_id::text,station_id::text,app_id,app_version,action,status,phase,downloaded_bytes,total_bytes,error_code,error_message,updated_at FROM station.app_operations WHERE operation_id=$1 AND user_id=$2 AND organization_id=$3 AND station_id=$4`, id, u.UserID, u.OrganizationID, stationID).Scan(&o.RequestID, &o.OperationID, &o.OrganizationID, &o.StationID, &o.AppID, &o.AppVersion, &o.Action, &o.Status, &o.Phase, &o.Download.DownloadedBytes, &o.Download.TotalBytes, &code, &message, &o.UpdatedAt)
+	err := db.QueryRow(ctx, `SELECT request_id,operation_id::text,organization_id::text,station_id::text,app_id,app_version,action,status,phase,downloaded_bytes,total_bytes,error_code,error_message,accepted_at,deadline_at,download_progress_at,updated_at FROM station.app_operations WHERE operation_id=$1 AND user_id=$2 AND organization_id=$3 AND station_id=$4`, id, u.UserID, u.OrganizationID, stationID).Scan(&o.RequestID, &o.OperationID, &o.OrganizationID, &o.StationID, &o.AppID, &o.AppVersion, &o.Action, &o.Status, &o.Phase, &o.Download.DownloadedBytes, &o.Download.TotalBytes, &code, &message, &o.AcceptedAt, &o.DeadlineAt, &o.DownloadProgressAt, &o.UpdatedAt)
 	if err != nil {
 		return o, err
 	}
