@@ -251,6 +251,7 @@ func (s *Service) projectAppCenterViewV2(
 					switch sv.Runtime.State {
 					case "stopped":
 						in.DesiredState = "stopped"
+						in.WorkloadStopped = true
 					case "degraded", "absent", "failed":
 						in.ProbeHealthy = false
 						if in.ConsecutiveProbeFails == 0 {
@@ -296,7 +297,7 @@ func (s *Service) projectAppCenterViewV2(
 			if in.LastOp != nil && (in.LastOp.Result == "failed" || in.LastOp.Result == "timed_out") {
 				switch in.LastOp.Action {
 				case "stop":
-					if in.LastOp.Result == "timed_out" || in.DesiredState == "stopped" {
+					if (in.LastOp.Result == "timed_out" || in.DesiredState == "stopped") && !in.WorkloadStopped {
 						in.StopFailed = true
 					}
 				case "upgrade":

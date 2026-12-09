@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
@@ -712,5 +713,72 @@ apps:
 	}
 	if got := byKey["music-mcp"].Display.Description; got != "统一调用音乐生成、分轨与母带全流程。" {
 		t.Fatalf("music-mcp description = %q, want Hub description", got)
+	}
+}
+
+func TestProjectAppCenterViewV2StopTimeoutConvergesWithoutSSE(t *testing.T) {
+	stationID := uuid.Must(uuid.NewV7()).String()
+	instID := uuid.Must(uuid.NewV7()).String()
+	actor := identity.IdentityContext{
+		UserID:         uuid.Must(uuid.NewV7()).String(),
+		OrganizationID: uuid.Must(uuid.NewV7()).String(),
+		StationID:      stationID,
+		Roles:          []string{"admin"},
+		Scopes:         []string{"app:read", "app:manage"},
+	}
+	catalogItems := []catalog.SnapshotItem{{
+		Item:       catalog.Item{Entry: catalog.Entry{AppID: "image-sr", DisplayName: "ImageSR", GroupID: "image", Brand: "vf", Version: "0.2.0"}, ModelStatus: "not_required"},
+		Registered: true,
+	}}
+	instByApp := map[string]Installation{
+		"image-sr": {
+			InstallationID: instID,
+			OrganizationID: actor.OrganizationID,
+			StationID:      stationID,
+			AppID:          "image-sr",
+			AppVersion:     "0.2.0",
+			State:          "installed",
+			DesiredState:   "stopped",
+			Revision:       3,
+		},
+	}
+	errCode := "OPERATION_TIMEOUT"
+	errMsg := "stop timed out waiting for active GPU lease"
+	lastByApp := map[string]opRowV2{
+		"image-sr": {
+			OperationID:  uuid.Must(uuid.NewV7()).String(),
+			AppID:        "image-sr",
+			Action:       "stop",
+			Status:       "failed",
+			Phase:        "stopping",
+			ErrorCode:    &errCode,
+			ErrorMessage: &errMsg,
+			UpdatedAt:    time.Date(2026, 12, 10, 7, 1, 0, 0, time.UTC),
+		},
+	}
+	svc := &Service{StationID: stationID}
+
+	// Phase 1: 0 SSE subscribers (syncHub == nil), workload still running/draining -> abnormal / STOP_FAILED.
+	drainingViews := map[string]appstate.MemoryView{
+		instID: {Runtime: appstate.Runtime{Quality: "known", State: "ready", ReasonCode: "READY"}},
+	}
+	v1 := svc.projectAppCenterViewV2(actor, "req-stop-draining", nil, catalogItems, drainingViews, instByApp, nil, lastByApp, nil)
+	if len(v1.Items) != 1 || v1.Items[0].State != "abnormal" || v1.Items[0].StateReason == nil || *v1.Items[0].StateReason != "STOP_FAILED" {
+		t.Fatalf("while workload is still running, timed-out stop must be abnormal/STOP_FAILED: %+v", v1.Items)
+	}
+
+	// Phase 2: 0 SSE subscribers (syncHub == nil), Runtime StoppedConvergence scaled workload to 0 and collector reported stopped -> converges to stopped + lastOperation.result=timed_out.
+	stoppedViews := map[string]appstate.MemoryView{
+		instID: {Runtime: appstate.Runtime{Quality: "known", State: "stopped", ReasonCode: "SCALED_TO_ZERO"}},
+	}
+	v2 := svc.projectAppCenterViewV2(actor, "req-stop-converged", nil, catalogItems, stoppedViews, instByApp, nil, lastByApp, nil)
+	if len(v2.Items) != 1 || v2.Items[0].State != "stopped" || v2.Items[0].StateReason != nil {
+		t.Fatalf("after collector reports stopped (0 SSE subscribers), card must converge to stopped: %+v", v2.Items)
+	}
+	if v2.Items[0].LastOperation == nil || v2.Items[0].LastOperation.Action != "stop" || v2.Items[0].LastOperation.Result != "timed_out" {
+		t.Fatalf("converged card must preserve timed_out stop lastOperation: %+v", v2.Items[0].LastOperation)
+	}
+	if err := appcenter.ValidateCardV2Semantics(v2.Items[0]); err != nil {
+		t.Fatalf("converged card failed semantics: %v", err)
 	}
 }

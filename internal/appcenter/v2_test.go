@@ -310,3 +310,42 @@ func TestProjectCardV2InstallIncompleteActions(t *testing.T) {
 		assertCardSchemaV2(t, card)
 	}
 }
+
+// S7 / lifecycle-v2 §9.4: a timed-out stop operation stays abnormal / STOP_FAILED
+// while in-flight leased work keeps the workload alive, and converges to stopped
+// (retaining lastOperation.result=timed_out) once the workload scales to zero.
+func TestProjectCardV2StopFailedConvergesWhenWorkloadStopped(t *testing.T) {
+	display := DisplayV2{Name: "ImageSR", Description: "Super Resolution", GroupID: "image", PublisherID: "verdantflare"}
+	last := ProjectLastOperationV2("01937a2b-0000-7000-8000-000000000077", "stop", "failed", "OPERATION_TIMEOUT", "stop deadline exceeded while draining lease", time.Date(2026, 12, 10, 7, 0, 0, 0, time.UTC))
+	base := CardV2Input{
+		CardKey: "image-sr", AppID: "image-sr", Display: display,
+		Installed: true, InstallationState: "installed", InstalledVersion: "1.0.0", CandidateVersion: "1.0.0",
+		DesiredState: "stopped", LastOp: last, StopFailed: true, WorkloadStopped: false,
+		CanManage: true, StopGateEnabled: true, SupportsPurgeData: true, ProbeHealthy: true,
+	}
+	draining := ProjectCardV2(base)
+	if draining.State != "abnormal" || draining.StateReason == nil || *draining.StateReason != "STOP_FAILED" {
+		t.Fatalf("draining timed-out stop must project abnormal/STOP_FAILED, got %s/%v", draining.State, draining.StateReason)
+	}
+	if draining.DesiredState == nil || *draining.DesiredState != "stopped" || draining.LastOperation == nil || draining.LastOperation.Result != "timed_out" {
+		t.Fatalf("draining card lost desiredState or timed_out lastOperation: %+v", draining)
+	}
+	assertCardSchemaV2(t, draining)
+
+	convergedIn := base
+	convergedIn.WorkloadStopped = true
+	converged := ProjectCardV2(convergedIn)
+	if converged.State != "stopped" || converged.StateReason != nil || converged.StateMessage != nil {
+		t.Fatalf("scaled-to-zero timed-out stop must converge to stopped, got state=%s reason=%v", converged.State, converged.StateReason)
+	}
+	if converged.DesiredState == nil || *converged.DesiredState != "stopped" {
+		t.Fatalf("converged card must keep desiredState=stopped, got %v", converged.DesiredState)
+	}
+	if converged.LastOperation == nil || converged.LastOperation.Action != "stop" || converged.LastOperation.Result != "timed_out" {
+		t.Fatalf("converged card must preserve timed_out lastOperation annotation: %+v", converged.LastOperation)
+	}
+	if len(converged.Actions) < 2 || converged.Actions[0].Kind != "open" || converged.Actions[1].Kind != "start" {
+		t.Fatalf("converged stopped card must expose D1 open+start actions: %+v", converged.Actions)
+	}
+	assertCardSchemaV2(t, converged)
+}

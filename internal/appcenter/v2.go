@@ -363,6 +363,7 @@ type CardV2Input struct {
 	BindingConflict       bool
 	UpgradeFailed         bool
 	StopFailed            bool
+	WorkloadStopped       bool
 	StartTimedOut         bool
 	CanManage             bool
 	IsModelApp            bool
@@ -430,7 +431,7 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 		card.StateMessage = &m
 		d := normalizeDesiredState(in.DesiredState)
 		card.DesiredState = &d
-	case in.StopFailed:
+	case in.StopFailed && !stopConvergedToZero(in):
 		card.State = "abnormal"
 		r := "STOP_FAILED"
 		m := "停止超时，等待在途任务完成后自动收敛"
@@ -486,6 +487,15 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 // passes the light probe. Such cards stay running with lastOperation attached.
 func upgradeRolledBackHealthy(in CardV2Input) bool {
 	return in.InstalledVersion != "" && normalizeDesiredState(in.DesiredState) == "running" && in.ProbeHealthy
+}
+
+// stopConvergedToZero reports lifecycle-v2 §9.4 / acceptance S7: when a stop
+// operation timed out or failed while in-flight leased work was still draining,
+// the card stays abnormal / STOP_FAILED until the workload is observed scaled
+// to zero under desired_state=stopped, then converges to stopped while keeping
+// lastOperation attached.
+func stopConvergedToZero(in CardV2Input) bool {
+	return in.Installed && normalizeDesiredState(in.DesiredState) == "stopped" && in.WorkloadStopped
 }
 
 func normalizeDesiredState(v string) string {
