@@ -87,6 +87,12 @@ func (w *responseWriter) WriteHeader(status int) {
 }
 func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+func (w *responseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 func (w *responseWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.WriteHeader(200)

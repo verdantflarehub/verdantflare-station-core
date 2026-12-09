@@ -68,12 +68,6 @@ func (s *Server) serveAppCenterV2Events(w http.ResponseWriter, r *http.Request, 
 		reply(w, 503, ErrorResponse{"APPCENTER_DEPENDENCY_UNAVAILABLE", "AppCenter v2 event stream is unavailable", requestID})
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		reply(w, 500, ErrorResponse{"INTERNAL", "Streaming unsupported", requestID})
-		return
-	}
-	// Clear server WriteTimeout for long-lived SSE connections.
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 
@@ -83,7 +77,7 @@ func (s *Server) serveAppCenterV2Events(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, ": connected\n\n")
-	flusher.Flush()
+	_ = rc.Flush()
 
 	_, ch, unsub := s.AppCenterSyncV2.Subscribe(user.OrganizationID)
 	defer unsub()
@@ -100,7 +94,7 @@ func (s *Server) serveAppCenterV2Events(w http.ResponseWriter, r *http.Request, 
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}
-			flusher.Flush()
+			_ = rc.Flush()
 		case ev, open := <-ch:
 			if !open {
 				return
@@ -108,7 +102,7 @@ func (s *Server) serveAppCenterV2Events(w http.ResponseWriter, r *http.Request, 
 			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, ev.Data); err != nil {
 				return
 			}
-			flusher.Flush()
+			_ = rc.Flush()
 		}
 	}
 }
