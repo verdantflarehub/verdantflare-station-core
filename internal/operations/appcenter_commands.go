@@ -128,10 +128,13 @@ func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identit
 	return &i, nil
 }
 
+const appCenterAbsentDeleteSchemaVersion = 6
+
 func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecution) error {
 	adoption := execution.SchemaVersion == 4 && in.Command.Action == "install"
+	absentDelete := execution.SchemaVersion == appCenterAbsentDeleteSchemaVersion && in.Command.Action == "delete"
 	if execution.AppID != in.Command.AppID || execution.AppVersion != in.Command.AppVersion || execution.Action != in.Command.Action ||
-		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3) && in.Command.Action == "upgrade") && !adoption) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
+		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3) && in.Command.Action == "upgrade") && !adoption && !absentDelete) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
 		!transitionDigest.MatchString(execution.TemplateDigest) || !transitionDigest.MatchString(execution.PolicyRevision) || in.Expected.ReleaseDigest == nil {
 		return ErrAppCenterRelease
 	}
@@ -154,6 +157,13 @@ func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecutio
 			return ErrAppCenterBinding
 		}
 	} else if execution.AdoptionInstallationID != "" || (in.Command.Action == "install" && in.Expected.WorkloadUID != nil) {
+		return ErrAppCenterBinding
+	}
+	if absentDelete {
+		if in.Expected.WorkloadUID != nil || execution.WorkloadUID != "" || in.Expected.InstallationID == nil {
+			return ErrAppCenterBinding
+		}
+	} else if in.Command.Action != "install" && (in.Expected.WorkloadUID == nil || execution.WorkloadUID == "") {
 		return ErrAppCenterBinding
 	}
 	wantUID := ""

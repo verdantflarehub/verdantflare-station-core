@@ -131,14 +131,15 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	if e != nil {
 		return o, e
 	}
-	e = tx.QueryRow(ctx, `SELECT operation_id::text,request_hash,request_id FROM station.app_operations WHERE user_id=$1 AND organization_id=$2 AND station_id=$3 AND idempotency_key=$4`, u.UserID, u.OrganizationID, s.StationID, c.IdempotencyKey).Scan(&id, &old, &originalRequestID)
+	var savedPurge bool
+	e = tx.QueryRow(ctx, `SELECT operation_id::text,request_hash,request_id,purge_data FROM station.app_operations WHERE user_id=$1 AND organization_id=$2 AND station_id=$3 AND idempotency_key=$4`, u.UserID, u.OrganizationID, s.StationID, c.IdempotencyKey).Scan(&id, &old, &originalRequestID, &savedPurge)
 	if e == nil {
 		// Legacy digests included request_id; compare using the stored tracing ID.
 		legacyCommand := c
 		legacyCommand.RequestID = originalRequestID
 		legacyRaw, _ := json.Marshal(legacyCommand)
 		legacy := sha256.Sum256(legacyRaw)
-		if string(old) != string(sum[:]) && (preinstalled != nil || constrained != nil || string(old) != string(legacy[:])) {
+		if savedPurge != c.PurgeData || (string(old) != string(sum[:]) && (preinstalled != nil || constrained != nil || string(old) != string(legacy[:]))) {
 			return o, identity.Conflict
 		}
 		o, e = read(ctx, tx, u, s.StationID, id)
@@ -243,8 +244,8 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 				return o, &ErrOperationInProgress{ActiveOperationID: existingActive}
 			}
 			if strings.Contains(pgErr.ConstraintName, "idempotency") {
-				if qErr := tx.QueryRow(ctx, `SELECT operation_id::text,request_hash,request_id FROM station.app_operations WHERE user_id=$1 AND organization_id=$2 AND station_id=$3 AND idempotency_key=$4`, u.UserID, u.OrganizationID, s.StationID, c.IdempotencyKey).Scan(&id, &old, &originalRequestID); qErr == nil {
-					if string(old) != string(sum[:]) {
+				if qErr := tx.QueryRow(ctx, `SELECT operation_id::text,request_hash,request_id,purge_data FROM station.app_operations WHERE user_id=$1 AND organization_id=$2 AND station_id=$3 AND idempotency_key=$4`, u.UserID, u.OrganizationID, s.StationID, c.IdempotencyKey).Scan(&id, &old, &originalRequestID, &savedPurge); qErr == nil {
+					if savedPurge != c.PurgeData || string(old) != string(sum[:]) {
 						return o, identity.Conflict
 					}
 					o, qErr = read(ctx, tx, u, s.StationID, id)

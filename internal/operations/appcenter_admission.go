@@ -110,6 +110,10 @@ func (s *AppCenterAdmissionSource) Admit(ctx context.Context, actor identity.Ide
 // resolve verifies only local policy and immutable release material. Listing
 // candidates must never use Runtime inspection as a read dependency.
 func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.IdentityContext, command Command, installed *Installation) (AppCenterExecution, error) {
+	return s.resolveWithOptions(ctx, actor, command, installed, nil, false)
+}
+
+func (s *AppCenterAdmissionSource) resolveWithOptions(ctx context.Context, actor identity.IdentityContext, command Command, installed *Installation, fallbackHelm *catalog.Helm, allowIncompleteDelete bool) (AppCenterExecution, error) {
 	var zero AppCenterExecution
 	var developmentHelm *catalog.Helm
 	if !slices.Contains(actor.Roles, "admin") || !slices.Contains(actor.Scopes, "app:manage") || !slices.Contains(actor.Scopes, "app:read") ||
@@ -160,26 +164,23 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 			}
 		}
 	} else if command.Action == "start" || command.Action == "stop" || command.Action == "restart" || command.Action == "delete" {
-		if installed == nil || installed.StationID != actor.StationID || installed.OrganizationID != actor.OrganizationID || installed.AppID != command.AppID ||
-			installed.AppVersion != command.AppVersion || installed.State != "installed" {
+		stateOK := installed != nil && (installed.State == "installed" || (allowIncompleteDelete && command.Action == "delete" && (installed.State == "failed" || installed.State == "pending")))
+		if !stateOK || installed.StationID != actor.StationID || installed.OrganizationID != actor.OrganizationID || installed.AppID != command.AppID ||
+			installed.AppVersion != command.AppVersion {
 			return zero, ErrAppCenterBinding
 		}
 	} else {
 		return zero, ErrAppCenterUnsupported
 	}
-	if s != nil && s.Catalog != nil {
-		helm := developmentHelm
-		if helm == nil {
-			helm, _ = s.Catalog.ResolveHelm(ctx, command.AppID, command.AppVersion)
+	buildOCIExecution := func(helm *catalog.Helm) (AppCenterExecution, error) {
+		installedVer := ""
+		if installed != nil {
+			installedVer = installed.AppVersion
 		}
-		if helm != nil {
-			installedVer := ""
-			if installed != nil {
-				installedVer = installed.AppVersion
-			}
-			catalogVer := command.AppVersion
-			catalogManifest := helm.ManifestDigest
-			catalogPackage := helm.PackageDigest
+		catalogVer := command.AppVersion
+		catalogManifest := helm.ManifestDigest
+		catalogPackage := helm.PackageDigest
+		if s != nil && s.Catalog != nil {
 			if entry, ok := s.Catalog.Entry(command.AppID); developmentHelm == nil && ok && entry.Version != "" {
 				catalogVer = entry.Version
 				if entry.Helm != nil && entry.Helm.ManifestDigest != "" && entry.Helm.PackageDigest != "" {
@@ -187,52 +188,61 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 					catalogPackage = entry.Helm.PackageDigest
 				}
 			}
-			policy := AppCenterReleasePolicy{
-				AppID:       command.AppID,
-				AppVersion:  catalogVer,
-				ReleaseKind: "oci-chart",
-				ReleaseRef:  installedVer,
-				Actions:     []string{"delete", "install", "restart", "start", "stop", "upgrade"},
+		}
+		policy := AppCenterReleasePolicy{
+			AppID:       command.AppID,
+			AppVersion:  catalogVer,
+			ReleaseKind: "oci-chart",
+			ReleaseRef:  installedVer,
+			Actions:     []string{"delete", "install", "restart", "start", "stop", "upgrade"},
+		}
+		execution := AppCenterExecution{
+			SchemaVersion:  1,
+			AppID:          command.AppID,
+			AppVersion:     command.AppVersion,
+			Action:         command.Action,
+			ReleaseDigest:  helm.ManifestDigest,
+			TemplateDigest: helm.PackageDigest,
+			Source:         "market",
+			marketRelease:  true,
+		}
+		if command.Action == "upgrade" && installed != nil {
+			// Every new OCI upgrade requires the live-image floor, including
+			// forward upgrades whose installation record is already stale.
+			execution.SchemaVersion = 2
+		}
+		if command.Action == "upgrade" && installed != nil {
+			b, err := recoveryForInstallation(actor, installed, command.AppVersion, execution.TemplateDigest)
+			if err != nil {
+				return zero, ErrAppCenterRelease
 			}
-			execution := AppCenterExecution{
-				SchemaVersion:  1,
-				AppID:          command.AppID,
-				AppVersion:     command.AppVersion,
-				Action:         command.Action,
-				ReleaseDigest:  helm.ManifestDigest,
-				TemplateDigest: helm.PackageDigest,
-				Source:         "market",
-				marketRelease:  true,
+			if b != nil {
+				execution.SchemaVersion = 3
+				execution.RecoveryBaselineID, execution.RecoveryBaselineDigest = b.ID, b.Digest
 			}
-			if command.Action == "upgrade" && installed != nil {
-				// Every new OCI upgrade requires the live-image floor, including
-				// forward upgrades whose installation record is already stale.
-				execution.SchemaVersion = 2
-			}
-			if command.Action == "upgrade" && installed != nil {
-				b, err := recoveryForInstallation(actor, installed, command.AppVersion, execution.TemplateDigest)
-				if err != nil {
-					return zero, ErrAppCenterRelease
-				}
-				if b != nil {
-					execution.SchemaVersion = 3
-					execution.RecoveryBaselineID, execution.RecoveryBaselineDigest = b.ID, b.Digest
-				}
-			}
-			execution.PolicyRevision = appcenter.Digest(struct {
-				Protocol          string
-				Policy            AppCenterReleasePolicy
-				Release, Template string
-			}{
-				"studio.appcenter.admission.v1", policy, catalogManifest, catalogPackage})
-			if developmentHelm != nil {
-				execution.DevelopmentGrant = appcenter.Digest(s.DevelopmentUpgrade)
-				execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.DevelopmentGrant})
-			}
-			if execution.SchemaVersion == 3 {
-				execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.RecoveryBaselineID, execution.RecoveryBaselineDigest})
-			}
-			return execution, nil
+		}
+		execution.PolicyRevision = appcenter.Digest(struct {
+			Protocol          string
+			Policy            AppCenterReleasePolicy
+			Release, Template string
+		}{
+			"studio.appcenter.admission.v1", policy, catalogManifest, catalogPackage})
+		if developmentHelm != nil {
+			execution.DevelopmentGrant = appcenter.Digest(s.DevelopmentUpgrade)
+			execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.DevelopmentGrant})
+		}
+		if execution.SchemaVersion == 3 {
+			execution.PolicyRevision = appcenter.Digest([]string{execution.PolicyRevision, execution.RecoveryBaselineID, execution.RecoveryBaselineDigest})
+		}
+		return execution, nil
+	}
+	if s != nil && s.Catalog != nil {
+		helm := developmentHelm
+		if helm == nil {
+			helm, _ = s.Catalog.ResolveHelm(ctx, command.AppID, command.AppVersion)
+		}
+		if helm != nil {
+			return buildOCIExecution(helm)
 		}
 	}
 	// Recovery must never fall back to an unversioned/legacy release policy.
@@ -241,6 +251,9 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 	}
 	policies, err := s.policies(ctx)
 	if err != nil {
+		if fallbackHelm != nil && slices.Contains([]string{"start", "stop", "restart", "delete"}, command.Action) {
+			return buildOCIExecution(fallbackHelm)
+		}
 		return zero, err
 	}
 	var policy *AppCenterReleasePolicy
@@ -251,6 +264,9 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 		}
 	}
 	if policy == nil {
+		if fallbackHelm != nil && slices.Contains([]string{"start", "stop", "restart", "delete"}, command.Action) {
+			return buildOCIExecution(fallbackHelm)
+		}
 		return zero, ErrAppCenterRelease
 	}
 	if !slices.Contains(policy.Actions, command.Action) {
@@ -287,8 +303,12 @@ func (s *AppCenterAdmissionSource) resolve(ctx context.Context, actor identity.I
 
 // Read performs the live preflight only when admitting an actual command.
 func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.IdentityContext, command Command, installed *Installation) (AppCenterAdmissionResult, error) {
+	return s.readWithOptions(ctx, actor, command, installed, nil, false)
+}
+
+func (s *AppCenterAdmissionSource) readWithOptions(ctx context.Context, actor identity.IdentityContext, command Command, installed *Installation, fallbackHelm *catalog.Helm, allowIncompleteDelete bool) (AppCenterAdmissionResult, error) {
 	var zero AppCenterAdmissionResult
-	execution, err := s.resolve(ctx, actor, command, installed)
+	execution, err := s.resolveWithOptions(ctx, actor, command, installed, fallbackHelm, allowIncompleteDelete)
 	if err != nil {
 		return zero, err
 	}
@@ -317,8 +337,17 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 	if s.Runtime == nil {
 		return zero, ErrAppCenterDispatch
 	}
-	observation, err := s.Runtime.InspectBound(ctx, &pb.AppCenterInspection{SchemaVersion: uint32(execution.SchemaVersion), UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
-		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest, RecoveryBaselineId: execution.RecoveryBaselineID, RecoveryBaselineDigest: execution.RecoveryBaselineDigest})
+	inspectReq := &pb.AppCenterInspection{SchemaVersion: uint32(execution.SchemaVersion), UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
+		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest, RecoveryBaselineId: execution.RecoveryBaselineID, RecoveryBaselineDigest: execution.RecoveryBaselineDigest}
+	observation, err := s.Runtime.InspectBound(ctx, inspectReq)
+	if err != nil && status.Code(err) == codes.FailedPrecondition && allowIncompleteDelete && command.Action == "delete" && execution.SchemaVersion == 1 {
+		absentReq := &pb.AppCenterInspection{SchemaVersion: appCenterAbsentDeleteSchemaVersion, UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
+			AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest, RecoveryBaselineId: execution.RecoveryBaselineID, RecoveryBaselineDigest: execution.RecoveryBaselineDigest}
+		if absentObs, absentErr := s.Runtime.InspectBound(ctx, absentReq); absentErr == nil {
+			execution.SchemaVersion = appCenterAbsentDeleteSchemaVersion
+			observation, err = absentObs, nil
+		}
+	}
 	if err != nil {
 		switch status.Code(err) {
 		case codes.Unimplemented:
@@ -339,7 +368,7 @@ func (s *AppCenterAdmissionSource) Read(ctx context.Context, actor identity.Iden
 		if observation.State != "stopped" || observation.WorkloadUid != execution.WorkloadUID {
 			return zero, ErrAppCenterBinding
 		}
-	} else if command.Action == "install" {
+	} else if command.Action == "install" || execution.SchemaVersion == appCenterAbsentDeleteSchemaVersion {
 		if observation.State != "absent" || observation.WorkloadUid != "" {
 			return zero, ErrAppCenterBinding
 		}

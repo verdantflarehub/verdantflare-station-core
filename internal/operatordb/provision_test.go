@@ -109,3 +109,12 @@ func TestProvisionRetryAndD3RevokeAndPurge(t *testing.T) {
 		}
 	}
 }
+
+func TestKubernetesSecretsDeleteNotFoundIdempotent(t *testing.T) {
+	srv := newSecretNotFoundTestServer(t)
+	defer srv.Close()
+	ks := &KubernetesSecrets{client: srv.Client(), baseURL: srv.URL}
+	if err := ks.DeleteSecret(context.Background(), "verdantflare-app", "video-minimax-h3-character-swap-db-secret"); err != nil {
+		t.Fatalf("expected 404 Secret delete to succeed idempotently, got %v", err)
+	}
+}
