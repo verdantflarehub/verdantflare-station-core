@@ -8,12 +8,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appstate"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/catalog"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/operations"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/testdb"
@@ -129,7 +132,28 @@ func TestAppCenterV2MemberGatewayDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{Identity: svc, Operations: &operations.Service{Pool: pool, StationID: station}, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	catPath := filepath.Join(t.TempDir(), "catalog.json")
+	catPayload, err := json.Marshal([]catalog.Entry{{
+		AppID: "project", DisplayName: "Project", GroupID: "system", Brand: "vf", Models: []string{},
+		Source: "deploys/app-project.yaml", Namespace: "verdantflare-station", WorkloadName: "app-project", Version: "0.1.0",
+		Images: []catalog.Image{{Component: "app", Image: "example.invalid/project:0.1.0"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(catPath, catPayload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	apps, err := catalog.Load(catPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{
+		Catalog:    apps,
+		Identity:   svc,
+		Operations: &operations.Service{Pool: pool, StationID: station, Catalog: apps},
+		Logger:     slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
 	call := func(method, path, token, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -141,8 +165,8 @@ func TestAppCenterV2MemberGatewayDatabase(t *testing.T) {
 		return w
 	}
 	for _, path := range []string{"/appcenter/v2/view", "/appcenter/v1/facts"} {
-		if w := call("GET", path, member.AccessToken, ""); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {
-			t.Fatalf("member %s must pass identity, got %d %s", path, w.Code, w.Body.String())
+		if w := call("GET", path, member.AccessToken, ""); w.Code != http.StatusOK {
+			t.Fatalf("member %s must return 200 OK with non-empty catalog, got %d %s", path, w.Code, w.Body.String())
 		}
 	}
 	if w := call("GET", "/appcenter/v1/operations", member.AccessToken, ""); w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {

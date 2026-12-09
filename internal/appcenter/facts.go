@@ -152,7 +152,7 @@ func ActorScope(user identity.IdentityContext) Scope {
 	return Scope{user.UserID, user.OrganizationID, user.StationID, epoch}
 }
 func canRead(user identity.IdentityContext) bool {
-	return user.UserID != "" && user.OrganizationID != "" && user.StationID != "" && slices.Contains(user.Roles, "admin") && slices.Contains(user.Scopes, "app:read")
+	return user.UserID != "" && user.OrganizationID != "" && user.StationID != "" && identity.CanReadAppCenter(user)
 }
 func IsConflictReason(code *string) bool {
 	return code != nil && slices.Contains([]string{

@@ -196,3 +196,45 @@ func TestAppCenterInvalidInputsFailClosed(t *testing.T) {
 		t.Fatal("successful empty list must remain empty")
 	}
 }
+
+func TestAppCenterMemberCanReadFacts(t *testing.T) {
+	member := identity.IdentityContext{
+		UserID:         "member-user",
+		OrganizationID: "org",
+		StationID:      "station",
+		Roles:          []string{"member"},
+		Scopes:         []string{"identity:read"},
+	}
+	w := workload("app", "manager", "installation")
+	f, err := Build(member, "req-member-build", fixtureTime, []catalog.SnapshotItem{w}, []Record{installed("app")}, nil)
+	if err != nil {
+		t.Fatalf("member Build failed: %v", err)
+	}
+	if len(f.Items) != 1 || f.Items[0].CardKey != "installation:installation" || f.Items[0].Catalog == nil || f.Items[0].Installation == nil {
+		t.Fatalf("unexpected member Build projection: %+v", f.Items)
+	}
+	for _, c := range f.Items[0].Lifecycle.Candidates {
+		if c.Enabled {
+			t.Fatalf("member candidate must stay disabled: %+v", c)
+		}
+	}
+
+	runtime := Service{State: "ready", ObservedAt: &fixtureTime}
+	fs, err := BuildState(member, "req-member-state", fixtureTime, []catalog.SnapshotItem{w}, []Record{installed("app")}, nil, map[string]Service{"installation": runtime})
+	if err != nil {
+		t.Fatalf("member BuildState failed: %v", err)
+	}
+	if len(fs.Items) != 1 || fs.Items[0].Service.State != "ready" {
+		t.Fatalf("unexpected member BuildState projection: %+v", fs.Items)
+	}
+
+	for _, denied := range []identity.IdentityContext{
+		{UserID: "u", OrganizationID: "org", StationID: "station", Roles: []string{"guest"}, Scopes: []string{"identity:read"}},
+		{UserID: "u", OrganizationID: "org", StationID: "station", Roles: []string{"admin"}, Scopes: []string{"identity:read"}},
+		{UserID: "", OrganizationID: "org", StationID: "station", Roles: []string{"member"}, Scopes: []string{"identity:read"}},
+	} {
+		if _, err := Build(denied, "req-denied", fixtureTime, []catalog.SnapshotItem{w}, []Record{installed("app")}, nil); !errors.Is(err, identity.Denied) {
+			t.Fatalf("expected identity.Denied for %+v, got %v", denied, err)
+		}
+	}
+}
