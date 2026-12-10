@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/google/uuid"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -78,5 +79,38 @@ func TestDesktopRuntimeRequiresExistingExplicitIdentityListener(t *testing.T) {
 	t.Setenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE", "relative.json")
 	if _, err := Load(); err == nil {
 		t.Fatal("relative desktop configuration accepted")
+	}
+}
+
+func TestStationNameOptionalTrimmedAndValidated(t *testing.T) {
+	for _, key := range []string{"STATION_LISTEN_ADDR", "STATION_BOOTSTRAP_TOKEN", "STATION_LOG_LEVEL", "STATION_SESSION_TTL", "STATION_CONTRACTS_MAJOR", "STATION_IDENTITY_LISTEN_ADDR", "STATION_IDENTITY_TLS_CERT_FILE", "STATION_IDENTITY_TLS_KEY_FILE", "STATION_DESKTOP_RUNTIME_CONFIG_FILE", "STATION_NAME"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("STATION_DATABASE_URL", "postgres://localhost/station")
+	t.Setenv("STATION_ID", uuid.Must(uuid.NewV7()).String())
+	if c, err := Load(); err != nil || c.StationName != "" {
+		t.Fatal("unset STATION_NAME must start with an empty fallback", err)
+	}
+	for value, want := range map[string]string{
+		"  绿焰工作站  ":                   "绿焰工作站",
+		"\tStudio Server\n":           "Studio Server",
+		strings.Repeat("名", 64):       strings.Repeat("名", 64),
+		"   ":                         "",
+		" " + strings.Repeat("a", 64): strings.Repeat("a", 64),
+	} {
+		t.Setenv("STATION_NAME", value)
+		c, err := Load()
+		if err != nil || c.StationName != want {
+			t.Fatalf("STATION_NAME %q => %q, %v; want %q", value, c.StationName, err, want)
+		}
+	}
+	for _, value := range []string{strings.Repeat("名", 65), "bad\x01name", "bad\u0085name", "bad\x7fname", "in​visible\u009f"} {
+		t.Setenv("STATION_NAME", value)
+		if _, err := Load(); err == nil {
+			t.Fatalf("invalid STATION_NAME %q accepted", value)
+		}
+	}
+	if !ValidStationName("") || ValidStationName("\xff\xfe") || ValidStationName(" x") || ValidStationName("x ") || !ValidStationName("a b") {
+		t.Fatal("ValidStationName boundary mismatch")
 	}
 }

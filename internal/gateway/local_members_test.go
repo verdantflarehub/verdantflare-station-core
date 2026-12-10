@@ -102,7 +102,8 @@ func TestLocalMemberHTTPJourneyAndGuards(t *testing.T) {
 	if w := call("GET", localMembersPath, member.AccessToken, "", nil); w.Code != 403 {
 		t.Fatal("member read administrator roster", w.Code)
 	}
-	credential, err := svc.CreateMCPCredential(ctx, "member-self", member.AccessToken, uuid.NewString(), identity.MCPCredentialRequest{Label: "Member", ClientID: "workbuddy", TTLDays: 7})
+	workbuddyClient := "workbuddy"
+	credential, err := svc.CreateMCPCredential(ctx, "member-self", member.AccessToken, uuid.NewString(), identity.MCPCredentialRequest{Label: "Member", ClientID: &workbuddyClient, TTLDays: 7})
 	if err != nil {
 		t.Fatal(err)
 	}

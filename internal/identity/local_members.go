@@ -54,9 +54,11 @@ func localMemberKey(key string) bool {
 }
 
 // Only native local administrator sessions can manage members. In particular,
-// an administrator's self_mcp credential is not a management session.
-func (s *Service) localMemberManager(ctx context.Context, tx pgx.Tx, token string) (IdentityContext, error) {
-	actor, err := s.credentialActor(ctx, tx, token)
+// an administrator's self_mcp credential is not a management session. Target
+// member users are locked FOR UPDATE together with the actor (sorted by
+// user_id) before any session row, per the station-wide lock order.
+func (s *Service) localMemberManager(ctx context.Context, tx pgx.Tx, token string, targets ...string) (IdentityContext, error) {
+	actor, err := s.lockedCredentialActor(ctx, tx, token, targets...)
 	if err != nil {
 		return actor, err
 	}
@@ -207,7 +209,7 @@ func (s *Service) UpdateLocalMember(ctx context.Context, requestID, token, userI
 		return out, err
 	}
 	defer tx.Rollback(context.Background())
-	actor, err := s.localMemberManager(ctx, tx, token)
+	actor, err := s.localMemberManager(ctx, tx, token, userID)
 	if err != nil {
 		return out, err
 	}
@@ -286,6 +288,15 @@ func (s *Service) ActivateLocalMember(ctx context.Context, requestID string, in 
 		return out, err
 	}
 	defer tx.Rollback(context.Background())
+	// User row first (station-wide order), then activation/membership rows.
+	var lockedUser string
+	err = tx.QueryRow(ctx, `SELECT user_id::text FROM station.users WHERE username=$1 FOR UPDATE`, strings.ToLower(in.Username)).Scan(&lockedUser)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, ActivationInvalid
+	}
+	if err != nil {
+		return out, err
+	}
 	var user, org, username, userState, role, kind, orgState string
 	var active bool
 	var expiry time.Time

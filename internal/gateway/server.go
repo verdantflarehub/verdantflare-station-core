@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
 
-const Version = "0.3.93"
+const Version = "0.3.94"
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 
@@ -309,8 +310,17 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == selfMCPCredentialsPath {
 		routes[r.URL.Path] = "GET, POST"
 	}
-	if selfMCPRevokeID(r.URL.Path) != "" {
+	if selfMCPRevokeID(r.URL.Path) != "" || selfMCPProbeID(r.URL.Path) != "" {
 		routes[r.URL.Path] = "POST"
+	}
+	if selfMCPItemID(r.URL.Path) != "" {
+		routes[r.URL.Path] = "DELETE"
+	}
+	if r.URL.Path == passwordPath {
+		routes[r.URL.Path] = "POST"
+	}
+	if r.URL.Path == stationSettingsPath {
+		routes[r.URL.Path] = "GET, PUT"
 	}
 	if isBusinessIdentityMutation(r.URL.Path) {
 		routes[r.URL.Path] = "POST"
@@ -348,7 +358,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route = r.URL.Path
-	if r.Method != method && !(method == "GET, POST" && (r.Method == "GET" || r.Method == "POST")) {
+	if !slices.Contains(strings.Split(method, ", "), r.Method) {
 		w.Header().Set("Allow", method)
 		reply(w, 405, ErrorResponse{"INVALID_ARGUMENT", "Method not allowed", requestID})
 		return
@@ -363,8 +373,16 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		s.localMembers(w, r.WithContext(ctx), requestID)
 		return
 	}
-	if route == "/identity/business-me" || route == selfMCPCredentialsPath || selfMCPRevokeID(route) != "" {
+	if isSelfMCPRoute(route) {
 		s.selfMCPCredentials(w, r.WithContext(ctx), requestID)
+		return
+	}
+	if route == passwordPath {
+		s.accountPassword(w, r.WithContext(ctx), requestID)
+		return
+	}
+	if route == stationSettingsPath {
+		s.stationSettings(w, r.WithContext(ctx), requestID)
 		return
 	}
 	if isModelEvict && evictPrefix == "/internal/v1/resources/models/" {

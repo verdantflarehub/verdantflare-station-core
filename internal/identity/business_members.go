@@ -136,7 +136,19 @@ func (s *BusinessService) lockManager(ctx context.Context, tx pgx.Tx, token stri
 		return actor, Unauthenticated
 	}
 	sum := sha256.Sum256([]byte(token))
-	err := tx.QueryRow(ctx, `SELECT u.user_id::text,o.organization_id::text,m.role
+	// User row before session row (station-wide order, see locks.go): a
+	// concurrent password change holds the user and then revokes sessions.
+	owner, err := tokenOwner(ctx, tx, sum[:])
+	if errors.Is(err, Unauthenticated) {
+		return actor, Denied
+	}
+	if err != nil {
+		return actor, err
+	}
+	if err = lockUsers(ctx, tx, map[string]bool{owner: false}); err != nil {
+		return actor, err
+	}
+	err = tx.QueryRow(ctx, `SELECT u.user_id::text,o.organization_id::text,m.role
  FROM station.sessions se JOIN station.users u USING(user_id)
  JOIN station.organizations o USING(organization_id)
  JOIN station.memberships m ON m.user_id=se.user_id AND m.organization_id=se.organization_id

@@ -40,9 +40,16 @@ func (s *Service) BindMCPToken(ctx context.Context, requestID, token, userID, or
 	}
 	defer tx.Rollback(context.Background())
 	sum := sha256.Sum256([]byte(token))
-	// Serialize enrollment and lock existing sessions before users, matching
-	// withSession's row-lock order. The unique hash remains the final guard.
+	// Serialize enrollment, then follow the station-wide user -> session order
+	// (see locks.go): lock the requested owner row before any session row so
+	// this cannot deadlock with password changes or member disable. When the
+	// hash belongs to a different user the request is a Conflict and no further
+	// user lock is awaited while holding that session. The unique hash remains
+	// the final guard.
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(2026101001)"); err != nil {
+		return out, err
+	}
+	if err = lockUsers(ctx, tx, map[string]bool{userID: false}); err != nil {
 		return out, err
 	}
 	var old IdentityContext
@@ -56,11 +63,11 @@ func (s *Service) BindMCPToken(ctx context.Context, requestID, token, userID, or
 	if exists && (kind != "mcp" || old.UserID != userID || old.OrganizationID != orgID || !old.ExpiresAt.Equal(expires) || revoked != nil || !old.ExpiresAt.After(now)) {
 		return out, Conflict
 	}
-	var username, orgName, userStatus, orgStatus, role string
+	var username, orgName, userStatus, orgStatus, role, identityKind, displayName string
 	var version, policy int64
 	var active bool
 	var lockedUntil *time.Time
-	err = tx.QueryRow(ctx, `SELECT u.username,u.status,u.revocation_version,u.locked_until,o.name,o.status,o.policy_version,m.role,m.active FROM station.users u JOIN station.memberships m USING(user_id) JOIN station.organizations o USING(organization_id) WHERE u.user_id=$1 AND o.organization_id=$2 FOR SHARE OF u,o,m`, userID, orgID).Scan(&username, &userStatus, &version, &lockedUntil, &orgName, &orgStatus, &policy, &role, &active)
+	err = tx.QueryRow(ctx, `SELECT u.username,u.status,u.revocation_version,u.locked_until,o.name,o.status,o.policy_version,m.role,m.active,u.identity_kind,`+stationDisplayName+` FROM station.users u JOIN station.memberships m USING(user_id) JOIN station.organizations o USING(organization_id) WHERE u.user_id=$1 AND o.organization_id=$2 FOR SHARE OF u,o,m`, userID, orgID).Scan(&username, &userStatus, &version, &lockedUntil, &orgName, &orgStatus, &policy, &role, &active, &identityKind, &displayName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, Denied
 	}
@@ -89,6 +96,11 @@ func (s *Service) BindMCPToken(ctx context.Context, requestID, token, userID, or
 			return out, err
 		}
 	}
-	out = IdentityContext{requestID, s.StationID, id, userID, username, orgID, orgName, []string{"admin"}, append([]string(nil), adminScopes...), issued.UTC(), expires, version, policy}
+	out = IdentityContext{
+		RequestID: requestID, StationID: s.StationID, SessionID: id, UserID: userID, Username: username,
+		OrganizationID: orgID, OrganizationName: orgName, Roles: []string{"admin"}, Scopes: append([]string(nil), adminScopes...),
+		IssuedAt: issued.UTC(), ExpiresAt: expires, RevocationVersion: version, PolicyVersion: policy,
+		StationName: s.EffectiveStationName(displayName, orgName), IdentityKind: identityKind,
+	}
 	return out, tx.Commit(ctx)
 }

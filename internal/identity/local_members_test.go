@@ -102,14 +102,14 @@ func TestLocalMemberActivationLifecycle(t *testing.T) {
 	if _, err = s.CreateLocalMember(ctx, "member-manage", member.AccessToken, uuid.NewString(), LocalMemberRequest{"forbidden"}); !errors.Is(err, Denied) {
 		t.Fatal("member managed members", err)
 	}
-	credential, err := s.CreateMCPCredential(ctx, "own-credential", member.AccessToken, uuid.NewString(), MCPCredentialRequest{"Member WorkBuddy", "workbuddy", 7})
+	credential, err := s.CreateMCPCredential(ctx, "own-credential", member.AccessToken, uuid.NewString(), MCPCredentialRequest{"Member WorkBuddy", strPtr("workbuddy"), 7})
 	if err != nil {
 		t.Fatal("new member could not create own credential", err)
 	}
 	if principal, err := s.BusinessMe(ctx, "member-mcp", credential.Secret); err != nil || principal.UserID != member.UserID || principal.OrganizationID != admin.OrganizationID || principal.Roles[0] != "member" {
 		t.Fatal("MCP principal mismatch", err)
 	}
-	adminMCP, err := s.CreateMCPCredential(ctx, "admin-self", admin.AccessToken, uuid.NewString(), MCPCredentialRequest{"Admin", "codex", 7})
+	adminMCP, err := s.CreateMCPCredential(ctx, "admin-self", admin.AccessToken, uuid.NewString(), MCPCredentialRequest{"Admin", strPtr("codex"), 7})
 	if err != nil {
 		t.Fatal(err)
 	}

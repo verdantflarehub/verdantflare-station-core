@@ -57,6 +57,12 @@ type IdentityContext struct {
 	ExpiresAt         time.Time `json:"expires_at"`
 	RevocationVersion int64     `json:"revocation_version"`
 	PolicyVersion     int64     `json:"policy_version"`
+	// StationName follows configuration.display_name > valid STATION_NAME >
+	// "{organization_name} 服务器"; it is identical to the settings effective_name.
+	StationName string `json:"station_name,omitempty"`
+	// IdentityKind is the non-secret users.identity_kind (local_password or
+	// federated) so clients can render password management only when real.
+	IdentityKind string `json:"identity_kind,omitempty"`
 }
 type Session struct {
 	IdentityContext
@@ -66,7 +72,11 @@ type Service struct {
 	Pool       *pgxpool.Pool
 	StationID  string
 	SessionTTL time.Duration
-	dummyHash  []byte
+	// StationName is the validated, trimmed STATION_NAME fallback (may be empty).
+	StationName string
+	// CoreVersion is the Core build version reported by station settings.
+	CoreVersion string
+	dummyHash   []byte
 }
 
 func New(pool *pgxpool.Pool, stationID string, ttl time.Duration) (*Service, error) {
@@ -78,8 +88,24 @@ func New(pool *pgxpool.Pool, stationID string, ttl time.Duration) (*Service, err
 	if err != nil {
 		return nil, err
 	}
-	return &Service{pool, stationID, ttl, hash}, nil
+	return &Service{Pool: pool, StationID: stationID, SessionTTL: ttl, dummyHash: hash}, nil
 }
+
+// EffectiveStationName applies display_name > STATION_NAME > "{org} 服务器".
+func (s *Service) EffectiveStationName(displayName, organizationName string) string {
+	if displayName != "" {
+		return displayName
+	}
+	if s.StationName != "" {
+		return s.StationName
+	}
+	return organizationName + " 服务器"
+}
+
+// stationDisplayName is a scalar subquery usable in identity reads; the
+// configuration singleton always exists once migrations have been applied.
+const stationDisplayName = `COALESCE((SELECT display_name FROM station.configuration WHERE singleton),'')`
+
 func validLogin(username, password, org string) bool {
 	if !usernamePattern.MatchString(username) || len(password) < 1 || len(password) > 72 {
 		return false
@@ -110,7 +136,7 @@ func audit(ctx context.Context, tx pgx.Tx, requestID, action, outcome string, us
 	_, err = tx.Exec(ctx, "INSERT INTO station.audit_events(event_id,request_id,user_id,organization_id,session_id,action,outcome) VALUES($1,$2,$3,$4,$5,$6,$7)", id, requestID, user, org, session, action, outcome)
 	return err
 }
-func (s *Service) session(ctx context.Context, tx pgx.Tx, requestID, userID, username, org, orgName string, version, policy int64) (Session, error) {
+func (s *Service) session(ctx context.Context, tx pgx.Tx, requestID, userID, username, org, orgName, identityKind, displayName string, version, policy int64) (Session, error) {
 	var out Session
 	id, err := newID()
 	if err != nil {
@@ -121,7 +147,12 @@ func (s *Service) session(ctx context.Context, tx pgx.Tx, requestID, userID, use
 		return out, err
 	}
 	now := time.Now().UTC()
-	out = Session{IdentityContext{requestID, s.StationID, id, userID, username, org, orgName, []string{"admin"}, append([]string(nil), adminScopes...), now, now.Add(s.SessionTTL), version, policy}, token}
+	out = Session{IdentityContext{
+		RequestID: requestID, StationID: s.StationID, SessionID: id, UserID: userID, Username: username,
+		OrganizationID: org, OrganizationName: orgName, Roles: []string{"admin"}, Scopes: append([]string(nil), adminScopes...),
+		IssuedAt: now, ExpiresAt: now.Add(s.SessionTTL), RevocationVersion: version, PolicyVersion: policy,
+		StationName: s.EffectiveStationName(displayName, orgName), IdentityKind: identityKind,
+	}, token}
 	_, err = tx.Exec(ctx, `INSERT INTO station.sessions(session_id,user_id,organization_id,token_hash,issued_at,expires_at,revocation_version) VALUES($1,$2,$3,$4,$5,$6,$7)`, id, userID, org, hash, now, out.ExpiresAt, version)
 	return out, err
 }
@@ -168,7 +199,9 @@ func (s *Service) Bootstrap(ctx context.Context, requestID string, in BootstrapR
 	if _, err = tx.Exec(ctx, "INSERT INTO station.memberships(user_id,organization_id,role) VALUES($1,$2,'admin')", user, org); err != nil {
 		return out, err
 	}
-	out, err = s.session(ctx, tx, requestID, user, username, org, orgName, 0, 1)
+	// A fresh Station has no administrator-set display name yet; Bootstrap also
+	// runs against historical schemas in upgrade fixtures, so it reads no new columns.
+	out, err = s.session(ctx, tx, requestID, user, username, org, orgName, "local_password", "", 0, 1)
 	if err != nil {
 		return out, err
 	}
@@ -252,9 +285,9 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 		}
 		return deny(code)
 	}
-	var org, orgName, role string
+	var org, orgName, role, displayName string
 	var policy int64
-	err = tx.QueryRow(ctx, `SELECT o.organization_id::text,o.name,o.policy_version,m.role FROM station.memberships m JOIN station.organizations o USING(organization_id) WHERE m.user_id=$1 AND m.active AND m.role IN ('admin','member') AND o.status='active' AND ($2='' OR o.organization_id::text=$2) ORDER BY (m.role='admin') DESC,o.created_at,o.organization_id LIMIT 1 FOR SHARE OF m,o`, user, in.OrganizationID).Scan(&org, &orgName, &policy, &role)
+	err = tx.QueryRow(ctx, `SELECT o.organization_id::text,o.name,o.policy_version,m.role,`+stationDisplayName+` FROM station.memberships m JOIN station.organizations o USING(organization_id) WHERE m.user_id=$1 AND m.active AND m.role IN ('admin','member') AND o.status='active' AND ($2='' OR o.organization_id::text=$2) ORDER BY (m.role='admin') DESC,o.created_at,o.organization_id LIMIT 1 FOR SHARE OF m,o`, user, in.OrganizationID).Scan(&org, &orgName, &policy, &role, &displayName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return deny(Denied)
 	}
@@ -264,7 +297,7 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 	if _, err = tx.Exec(ctx, "UPDATE station.users SET failed_logins=0,locked_until=NULL WHERE user_id=$1", user); err != nil {
 		return out, err
 	}
-	out, err = s.session(ctx, tx, requestID, user, strings.ToLower(in.Username), org, orgName, version, policy)
+	out, err = s.session(ctx, tx, requestID, user, strings.ToLower(in.Username), org, orgName, identityKind, displayName, version, policy)
 	if err != nil {
 		return out, err
 	}
@@ -280,6 +313,8 @@ func (s *Service) Login(ctx context.Context, requestID string, in LoginRequest) 
 
 // withSession serializes refresh and logout on the same row. Every authorization
 // reads current user, membership and organization state; no client claims are trusted.
+// Lock order: the owner user row (FOR SHARE) is taken before the session row so a
+// concurrent password change (user FOR UPDATE, then sessions) cannot deadlock.
 func (s *Service) withSession(ctx context.Context, requestID, token, action string) (Session, error) {
 	var out Session
 	if !validBearerToken(token) {
@@ -291,14 +326,18 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 		return out, err
 	}
 	defer tx.Rollback(context.Background())
+	owner, err := lockTokenUsers(ctx, tx, sum[:], false)
+	if err != nil {
+		return out, err
+	}
 	var revoked, lockedUntil *time.Time
 	var userVersion int64
-	var userStatus, orgStatus, role, kind string
+	var userStatus, orgStatus, role, kind, displayName string
 	var active bool
 	c := IdentityContext{RequestID: requestID, StationID: s.StationID}
-	err = tx.QueryRow(ctx, `SELECT se.session_id::text,se.user_id::text,u.username,se.organization_id::text,o.name,se.issued_at,se.expires_at,se.revocation_version,se.revoked_at,u.revocation_version,u.status,u.locked_until,o.status,o.policy_version,m.role,m.active,se.credential_kind
+	err = tx.QueryRow(ctx, `SELECT se.session_id::text,se.user_id::text,u.username,se.organization_id::text,o.name,se.issued_at,se.expires_at,se.revocation_version,se.revoked_at,u.revocation_version,u.status,u.locked_until,o.status,o.policy_version,m.role,m.active,se.credential_kind,u.identity_kind,`+stationDisplayName+`
  FROM station.sessions se JOIN station.users u USING(user_id) JOIN station.organizations o USING(organization_id) JOIN station.memberships m ON m.user_id=se.user_id AND m.organization_id=se.organization_id
- WHERE se.token_hash=$1 FOR UPDATE OF se FOR SHARE OF u,o,m`, sum[:]).Scan(&c.SessionID, &c.UserID, &c.Username, &c.OrganizationID, &c.OrganizationName, &c.IssuedAt, &c.ExpiresAt, &c.RevocationVersion, &revoked, &userVersion, &userStatus, &lockedUntil, &orgStatus, &c.PolicyVersion, &role, &active, &kind)
+ WHERE se.token_hash=$1 AND se.user_id=$2 FOR UPDATE OF se FOR SHARE OF u,o,m`, sum[:], owner).Scan(&c.SessionID, &c.UserID, &c.Username, &c.OrganizationID, &c.OrganizationName, &c.IssuedAt, &c.ExpiresAt, &c.RevocationVersion, &revoked, &userVersion, &userStatus, &lockedUntil, &orgStatus, &c.PolicyVersion, &role, &active, &kind, &c.IdentityKind, &displayName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, Unauthenticated
 	}
@@ -336,6 +375,7 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 	}
 	c.IssuedAt = c.IssuedAt.UTC()
 	c.ExpiresAt = c.ExpiresAt.UTC()
+	c.StationName = s.EffectiveStationName(displayName, c.OrganizationName)
 	c.Roles = []string{role}
 	c.Scopes = []string{"identity:read"}
 	if role == "admin" && kind != "self_mcp" {
@@ -359,6 +399,16 @@ func (s *Service) withSession(ctx context.Context, requestID, token, action stri
 		}
 	case "logout":
 		if _, err = tx.Exec(ctx, "UPDATE station.sessions SET revoked_at=$2 WHERE session_id=$1", c.SessionID, now); err != nil {
+			return out, err
+		}
+	}
+	if action == "business_me" && kind == "self_mcp" {
+		// Same transaction, se row already locked (se -> c order); no owner
+		// advisory lock. A zero-row update (throttled or tombstoned) is not an
+		// authentication failure, and revision is deliberately untouched.
+		if _, err = tx.Exec(ctx, `UPDATE station.self_mcp_credentials SET last_used_at=now()
+ WHERE credential_id=$1 AND user_id=$2 AND organization_id=$3 AND deleted_at IS NULL
+ AND (last_used_at IS NULL OR last_used_at<=now()-interval '60 seconds')`, c.SessionID, c.UserID, c.OrganizationID); err != nil {
 			return out, err
 		}
 	}

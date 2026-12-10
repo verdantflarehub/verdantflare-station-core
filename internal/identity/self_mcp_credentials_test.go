@@ -2,27 +2,99 @@ package identity
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/testdb"
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
 
+func strPtr(v string) *string { return &v }
+
 func TestSelfMCPRequestValidation(t *testing.T) {
-	in := MCPCredentialRequest{"My desktop", "workbuddy", 30}
-	if !validCredentialRequest(in) {
+	in := MCPCredentialRequest{"My desktop", strPtr("workbuddy"), 30}
+	if client, ok := normalizeCredentialRequest(in); !ok || client != "workbuddy" {
 		t.Fatal("valid request rejected")
 	}
-	for _, bad := range []MCPCredentialRequest{{"", "workbuddy", 30}, {" leading", "workbuddy", 30}, {"bad\nlabel", "workbuddy", 30}, {strings.Repeat("中", 81), "workbuddy", 30}, {"label", "unknown", 30}, {"label", "codex", 0}, {"label", "antigravity", 365}} {
-		if validCredentialRequest(bad) {
-			t.Fatal("invalid request accepted")
+	for _, ttl := range []int{7, 30, 90, 180, 365} {
+		if client, ok := normalizeCredentialRequest(MCPCredentialRequest{"Generic", nil, ttl}); !ok || client != "mcp" {
+			t.Fatal("omitted client_id must normalize to mcp", ttl)
 		}
+	}
+	for _, client := range []string{"mcp", "workbuddy", "codex", "antigravity"} {
+		if got, ok := normalizeCredentialRequest(MCPCredentialRequest{"Generic", strPtr(client), 90}); !ok || got != client {
+			t.Fatal("known client rejected", client)
+		}
+	}
+	for _, bad := range []MCPCredentialRequest{{"", strPtr("workbuddy"), 30}, {" leading", strPtr("workbuddy"), 30}, {"bad\nlabel", strPtr("workbuddy"), 30}, {strings.Repeat("中", 81), strPtr("workbuddy"), 30}, {"label", strPtr("unknown"), 30}, {"label", strPtr(""), 30}, {"label", strPtr("MCP"), 30}, {"label", strPtr("codex"), 0}, {"label", nil, 1}, {"label", nil, 60}, {"label", nil, 366}} {
+		if _, ok := normalizeCredentialRequest(bad); ok {
+			t.Fatal("invalid request accepted", bad.Label, bad.TTLDays)
+		}
+	}
+}
+
+// Omitted client_id hashes exactly like an explicit "mcp"; explicit legacy
+// clients keep the pre-0038 digest (json.Marshal of the old string struct).
+func TestSelfMCPRequestDigestCompatibility(t *testing.T) {
+	omitted := credentialRequestDigest("Generic", DefaultMCPClientID, 90)
+	explicit := credentialRequestDigest("Generic", "mcp", 90)
+	if omitted != explicit {
+		t.Fatal("omitted and explicit mcp digests differ")
+	}
+	legacy, _ := json.Marshal(struct {
+		Label    string `json:"label"`
+		ClientID string `json:"client_id"`
+		TTLDays  int    `json:"ttl_days"`
+	}{"WorkBuddy", "workbuddy", 30})
+	if credentialRequestDigest("WorkBuddy", "workbuddy", 30) != sha256.Sum256(legacy) {
+		t.Fatal("legacy three-client request digest changed")
+	}
+	if credentialRequestDigest("Generic", "mcp", 90) == credentialRequestDigest("Generic", "mcp", 180) {
+		t.Fatal("digest ignores ttl")
+	}
+}
+
+func TestTokenDisplayPrefixAndWireShape(t *testing.T) {
+	secret := "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcd"
+	if got := TokenDisplayPrefix(secret); got != "vfs_••••abcd" || utf8.RuneCountInString(got) > 24 || strings.Contains(got, secret[:8]) {
+		t.Fatal("unexpected display prefix", got)
+	}
+	raw, err := json.Marshal(MCPCredential{ID: "id", Label: "l", ClientID: "mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &keys); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"credential_id", "label", "client_id", "token_prefix", "created_at", "expires_at", "last_used_at", "revoked_at", "deleted_at", "revision"}
+	if len(keys) != len(want) {
+		t.Fatalf("credential wire shape has %d keys: %s", len(keys), raw)
+	}
+	for _, k := range want {
+		if _, ok := keys[k]; !ok {
+			t.Fatal("missing key", k)
+		}
+	}
+	for _, k := range []string{"last_used_at", "revoked_at", "deleted_at"} {
+		if string(keys[k]) != "null" {
+			t.Fatal("nullable timestamp must serialize as null", k)
+		}
+	}
+	probe, _ := json.Marshal(MCPCredentialProbe{OK: true, Status: "active", CredentialID: "x"})
+	if !strings.Contains(string(probe), `"ok":true`) || !strings.Contains(string(probe), `"status":"active"`) || !strings.Contains(string(probe), `"credential_id":"x"`) || !strings.Contains(string(probe), `"expires_at"`) {
+		t.Fatal("probe wire shape", string(probe))
+	}
+	deleted, _ := json.Marshal(MCPCredentialDeletion{true, "x"})
+	if string(deleted) != `{"deleted":true,"credential_id":"x"}` {
+		t.Fatal("delete wire shape", string(deleted))
 	}
 }
 
@@ -65,7 +137,7 @@ func TestSelfMCPCredentialMemberLifecycle(t *testing.T) {
 	if err != nil || actor.UserID != memberID {
 		t.Fatal("business member resolution failed", err)
 	}
-	in := MCPCredentialRequest{"WorkBuddy", "workbuddy", 30}
+	in := MCPCredentialRequest{"WorkBuddy", strPtr("workbuddy"), 30}
 	key := uuid.NewString()
 	first, err := s.CreateMCPCredential(ctx, "create", member.AccessToken, key, in)
 	if err != nil || !first.Created || first.Secret == "" {
@@ -119,7 +191,7 @@ func TestSelfMCPCredentialMemberLifecycle(t *testing.T) {
 
 	// Concurrent retries must return only one original secret and one row.
 	in.Label = "Codex"
-	in.ClientID = "codex"
+	in.ClientID = strPtr("codex")
 	key = uuid.NewString()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -171,7 +243,7 @@ func TestSelfMCPCredentialAdminCannotUseManagedTokenForManagement(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := s.CreateMCPCredential(ctx, "create", a.AccessToken, uuid.NewString(), MCPCredentialRequest{"Desktop", "antigravity", 7})
+	v, err := s.CreateMCPCredential(ctx, "create", a.AccessToken, uuid.NewString(), MCPCredentialRequest{"Desktop", strPtr("antigravity"), 7})
 	if err != nil {
 		t.Fatal(err)
 	}

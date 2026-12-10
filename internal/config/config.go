@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -18,6 +20,27 @@ type Config struct {
 	SessionTTL                                               time.Duration
 	IdentityListen, IdentityCertFile, IdentityKeyFile        string
 	DesktopRuntimeFile                                       string
+	// StationName is the optional operator-provided display name fallback
+	// (STATION_NAME). It ranks below the admin-set configuration display_name
+	// and above the "{organization} 服务器" derivation. Not a secret.
+	StationName string
+}
+
+// MaxStationNameRunes bounds both STATION_NAME and the stored display name.
+const MaxStationNameRunes = 64
+
+// ValidStationName reports whether an already-trimmed name is valid UTF-8,
+// at most 64 runes and free of Unicode control characters. Empty is valid.
+func ValidStationName(name string) bool {
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > MaxStationNameRunes || strings.TrimSpace(name) != name {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func Load() (Config, error) {
@@ -26,6 +49,7 @@ func Load() (Config, error) {
 	c.IdentityCertFile = os.Getenv("STATION_IDENTITY_TLS_CERT_FILE")
 	c.IdentityKeyFile = os.Getenv("STATION_IDENTITY_TLS_KEY_FILE")
 	c.DesktopRuntimeFile = os.Getenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE")
+	c.StationName = strings.TrimSpace(os.Getenv("STATION_NAME"))
 	u, e := url.Parse(c.DatabaseURL)
 	if e != nil || u.Host == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		return c, errors.New("STATION_DATABASE_URL must be a PostgreSQL URL")
@@ -68,6 +92,9 @@ func Load() (Config, error) {
 	}
 	if c.BootstrapToken != "" && len(c.BootstrapToken) < 32 {
 		return c, errors.New("STATION_BOOTSTRAP_TOKEN must contain at least 32 bytes")
+	}
+	if !ValidStationName(c.StationName) {
+		return c, errors.New("STATION_NAME must be at most 64 characters without control characters")
 	}
 	if c.LogLevel == "" {
 		c.LogLevel = "info"

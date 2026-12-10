@@ -101,6 +101,11 @@ func run() int {
 		logger.Error("identity_initialization_failed")
 		return 1
 	}
+	// Optional STATION_NAME (validated in config) is the display-name fallback
+	// below the administrator-set configuration display_name; the Core build
+	// version is reported by GET /station/settings/v1 as core_version.
+	service.StationName = c.StationName
+	service.CoreVersion = gateway.Version
 	if mode == "bind-mcp-token" {
 		expires, err := time.Parse(time.RFC3339, os.Getenv("STATION_MCP_TOKEN_EXPIRES_AT"))
 		if err != nil {
@@ -447,7 +452,7 @@ func run() int {
 	if identityServer != nil {
 		go func() { done <- identityServer.ListenAndServeTLS("", "") }()
 	}
-	logger.Info("station_core_starting", "version", gateway.Version, "station_id", c.StationID, "listen", c.Listen, "contracts_major", migrations.ContractsMajor, "migration_version", migrations.Version, "session_ttl", c.SessionTTL.String(), "login_failure_limit", 5, "account_lock_duration", "15m", "log_level", c.LogLevel)
+	logger.Info("station_core_starting", "version", gateway.Version, "station_id", c.StationID, "listen", c.Listen, "contracts_major", migrations.ContractsMajor, "migration_version", migrations.Version, "session_ttl", c.SessionTTL.String(), "login_failure_limit", 5, "account_lock_duration", "15m", "log_level", c.LogLevel, "station_name_configured", c.StationName != "")
 	select {
 	case err = <-done:
 		if !errors.Is(err, http.ErrServerClosed) {

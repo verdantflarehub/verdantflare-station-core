@@ -15,20 +15,28 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// MCPCredentialRequest distinguishes an omitted client_id (nil, normalized to
+// "mcp") from an explicit value; an explicit empty string is invalid.
 type MCPCredentialRequest struct {
-	Label    string `json:"label"`
-	ClientID string `json:"client_id"`
-	TTLDays  int    `json:"ttl_days"`
+	Label    string  `json:"label"`
+	ClientID *string `json:"client_id,omitempty"`
+	TTLDays  int     `json:"ttl_days"`
 }
 
+// MCPCredential is the fixed ten-key metadata wire shape. last_used_at and
+// deleted_at are always present (null when unset); deleted_at is always null
+// in list responses and may carry a tombstone time on creation replay.
 type MCPCredential struct {
-	ID        string     `json:"credential_id"`
-	Label     string     `json:"label"`
-	ClientID  string     `json:"client_id"`
-	CreatedAt time.Time  `json:"created_at"`
-	ExpiresAt time.Time  `json:"expires_at"`
-	RevokedAt *time.Time `json:"revoked_at"`
-	Revision  int64      `json:"revision"`
+	ID          string     `json:"credential_id"`
+	Label       string     `json:"label"`
+	ClientID    string     `json:"client_id"`
+	TokenPrefix string     `json:"token_prefix"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ExpiresAt   time.Time  `json:"expires_at"`
+	LastUsedAt  *time.Time `json:"last_used_at"`
+	RevokedAt   *time.Time `json:"revoked_at"`
+	DeletedAt   *time.Time `json:"deleted_at"`
+	Revision    int64      `json:"revision"`
 }
 
 type MCPCredentialCreation struct {
@@ -42,37 +50,108 @@ type MCPCredentialPage struct {
 	Next  string          `json:"next,omitempty"`
 }
 
+// MCPCredentialProbe reports server-side credential validity only. It never
+// authenticates with the target secret and never touches last_used_at/revision.
+type MCPCredentialProbe struct {
+	OK           bool      `json:"ok"`
+	Status       string    `json:"status"`
+	CredentialID string    `json:"credential_id"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+type MCPCredentialDeletion struct {
+	Deleted      bool   `json:"deleted"`
+	CredentialID string `json:"credential_id"`
+}
+
 var ErrCredentialLimit = Fault("CREDENTIAL_LIMIT")
 
-func validCredentialRequest(in MCPCredentialRequest) bool {
+// DefaultMCPClientID is the generic client identifier used when client_id is omitted.
+const DefaultMCPClientID = "mcp"
+
+const (
+	maxActiveMCPCredentials = 20
+	maxDailyMCPCredentials  = 50
+)
+
+func validMCPClientID(v string) bool {
+	return v == DefaultMCPClientID || v == "workbuddy" || v == "codex" || v == "antigravity"
+}
+
+func validMCPTTL(days int) bool {
+	return days == 7 || days == 30 || days == 90 || days == 180 || days == 365
+}
+
+// normalizeCredentialRequest validates the request and returns the normalized
+// client id. Omitted client_id becomes "mcp" before request hashing.
+func normalizeCredentialRequest(in MCPCredentialRequest) (string, bool) {
 	if in.Label == "" || strings.TrimSpace(in.Label) != in.Label || !utf8.ValidString(in.Label) || utf8.RuneCountInString(in.Label) > 80 {
-		return false
+		return "", false
 	}
 	for _, r := range in.Label {
 		if unicode.IsControl(r) {
-			return false
+			return "", false
 		}
 	}
-	return (in.ClientID == "workbuddy" || in.ClientID == "codex" || in.ClientID == "antigravity") && (in.TTLDays == 7 || in.TTLDays == 30 || in.TTLDays == 90)
+	client := DefaultMCPClientID
+	if in.ClientID != nil {
+		client = *in.ClientID
+	}
+	if !validMCPClientID(client) || !validMCPTTL(in.TTLDays) {
+		return "", false
+	}
+	return client, true
+}
+
+// credentialRequestDigest hashes the normalized request. The canonical JSON is
+// byte-identical to the pre-0038 encoding for explicit legacy client ids, so
+// existing idempotency ledgers keep replaying.
+func credentialRequestDigest(label, client string, ttlDays int) [32]byte {
+	body, _ := json.Marshal(struct {
+		Label    string `json:"label"`
+		ClientID string `json:"client_id"`
+		TTLDays  int    `json:"ttl_days"`
+	}{label, client, ttlDays})
+	return sha256.Sum256(body)
+}
+
+// TokenDisplayPrefix is the non-secret display mask stored for new credentials.
+func TokenDisplayPrefix(secret string) string {
+	if len(secret) < 4 {
+		return ""
+	}
+	return "vfs_••••" + secret[len(secret)-4:]
 }
 
 // A native browser session is required to manage credentials. MCP credentials,
 // including old administrator tokens, cannot mint or enumerate other tokens.
 func (s *Service) credentialActor(ctx context.Context, tx pgx.Tx, token string) (IdentityContext, error) {
+	return s.lockedCredentialActor(ctx, tx, token)
+}
+
+// lockedCredentialActor validates a native session while following the
+// station-wide lock order: the owner user row (FOR SHARE) and any target users
+// (FOR UPDATE, sorted by user_id) before the caller's session row.
+func (s *Service) lockedCredentialActor(ctx context.Context, tx pgx.Tx, token string, targets ...string) (IdentityContext, error) {
 	var out IdentityContext
 	if !validBearerToken(token) {
 		return out, Unauthenticated
 	}
 	sum := sha256.Sum256([]byte(token))
+	owner, err := lockTokenUsers(ctx, tx, sum[:], false, targets...)
+	if err != nil {
+		return out, err
+	}
 	var revoked, locked *time.Time
 	var userVersion int64
-	var userState, orgState, role, kind string
+	var userState, orgState, role, kind, displayName string
 	var active bool
-	err := tx.QueryRow(ctx, `SELECT se.session_id::text,se.user_id::text,se.organization_id::text,se.revocation_version,se.expires_at,se.revoked_at,se.credential_kind,
- u.revocation_version,u.status,u.locked_until,o.status,m.role,m.active
+	err = tx.QueryRow(ctx, `SELECT se.session_id::text,se.user_id::text,se.organization_id::text,se.revocation_version,se.issued_at,se.expires_at,se.revoked_at,se.credential_kind,
+ u.username,u.identity_kind,u.revocation_version,u.status,u.locked_until,o.name,o.status,o.policy_version,m.role,m.active,`+stationDisplayName+`
  FROM station.sessions se JOIN station.users u USING(user_id) JOIN station.organizations o USING(organization_id)
  JOIN station.memberships m ON m.user_id=se.user_id AND m.organization_id=se.organization_id
- WHERE se.token_hash=$1 FOR UPDATE OF se FOR SHARE OF u,o,m`, sum[:]).Scan(&out.SessionID, &out.UserID, &out.OrganizationID, &out.RevocationVersion, &out.ExpiresAt, &revoked, &kind, &userVersion, &userState, &locked, &orgState, &role, &active)
+ WHERE se.token_hash=$1 AND se.user_id=$2 FOR UPDATE OF se FOR SHARE OF u,o,m`, sum[:], owner).Scan(&out.SessionID, &out.UserID, &out.OrganizationID, &out.RevocationVersion, &out.IssuedAt, &out.ExpiresAt, &revoked, &kind,
+		&out.Username, &out.IdentityKind, &userVersion, &userState, &locked, &out.OrganizationName, &orgState, &out.PolicyVersion, &role, &active, &displayName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, Unauthenticated
 	}
@@ -89,21 +168,53 @@ func (s *Service) credentialActor(ctx context.Context, tx pgx.Tx, token string) 
 	if locked != nil && locked.After(now) {
 		return out, Locked
 	}
+	out.Roles = []string{role}
+	out.StationName = s.EffectiveStationName(displayName, out.OrganizationName)
 	return out, nil
 }
 
-const credentialColumns = `c.credential_id::text,c.label,c.client_id,c.created_at,se.expires_at,se.revoked_at,c.revision`
+const credentialColumns = `c.credential_id::text,c.label,c.client_id,c.token_prefix,c.created_at,se.expires_at,c.last_used_at,se.revoked_at,c.deleted_at,c.revision`
 
 func scanCredential(row pgx.Row) (MCPCredential, error) {
 	var out MCPCredential
-	err := row.Scan(&out.ID, &out.Label, &out.ClientID, &out.CreatedAt, &out.ExpiresAt, &out.RevokedAt, &out.Revision)
+	err := row.Scan(&out.ID, &out.Label, &out.ClientID, &out.TokenPrefix, &out.CreatedAt, &out.ExpiresAt, &out.LastUsedAt, &out.RevokedAt, &out.DeletedAt, &out.Revision)
+	return out, err
+}
+
+func ownerLock(ctx context.Context, tx pgx.Tx, actor IdentityContext) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,20261202))`, actor.UserID+":"+actor.OrganizationID)
+	return err
+}
+
+// lockOwnedCredential locks the target session row and then its metadata row
+// (se -> c), scoped to the caller's own user and organization. A credential that
+// does not exist or belongs to someone else is indistinguishable (Denied).
+func lockOwnedCredential(ctx context.Context, tx pgx.Tx, actor IdentityContext, id string) (MCPCredential, error) {
+	var found string
+	err := tx.QueryRow(ctx, `SELECT se.session_id::text FROM station.sessions se JOIN station.self_mcp_credentials c ON c.credential_id=se.session_id
+ WHERE se.session_id=$1 AND c.user_id=$2 AND c.organization_id=$3 FOR UPDATE OF se`, id, actor.UserID, actor.OrganizationID).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MCPCredential{}, Denied
+	}
+	if err != nil {
+		return MCPCredential{}, err
+	}
+	out, err := scanCredential(tx.QueryRow(ctx, `SELECT `+credentialColumns+` FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id
+ WHERE c.credential_id=$1 AND c.user_id=$2 AND c.organization_id=$3 FOR UPDATE OF c`, id, actor.UserID, actor.OrganizationID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, Denied
+	}
 	return out, err
 }
 
 func (s *Service) CreateMCPCredential(ctx context.Context, requestID, token, key string, in MCPCredentialRequest) (MCPCredentialCreation, error) {
 	var out MCPCredentialCreation
 	id, err := uuid.Parse(key)
-	if err != nil || id.String() != key || (id.Version() != 4 && id.Version() != 7) || !validCredentialRequest(in) {
+	if err != nil || id.String() != key || (id.Version() != 4 && id.Version() != 7) {
+		return out, Invalid
+	}
+	client, ok := normalizeCredentialRequest(in)
+	if !ok {
 		return out, Invalid
 	}
 	tx, err := s.Pool.Begin(ctx)
@@ -115,13 +226,13 @@ func (s *Service) CreateMCPCredential(ctx context.Context, requestID, token, key
 	if err != nil {
 		return out, err
 	}
-	// Serialize issuance, retry lookup, quota and revoke for this exact owner.
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,20261202))`, actor.UserID+":"+actor.OrganizationID); err != nil {
+	// Serialize issuance, retry lookup, quota, revoke and delete for this exact owner.
+	if err = ownerLock(ctx, tx, actor); err != nil {
 		return out, err
 	}
-	body, _ := json.Marshal(in)
-	digest := sha256.Sum256(body)
+	digest := credentialRequestDigest(in.Label, client, in.TTLDays)
 	var previous []byte
+	// Tombstones still participate in replay: never re-issue or resurrect.
 	err = tx.QueryRow(ctx, `SELECT request_sha256 FROM station.self_mcp_credentials WHERE user_id=$1 AND organization_id=$2 AND creation_key=$3`, actor.UserID, actor.OrganizationID, key).Scan(&previous)
 	if err == nil {
 		if !bytes.Equal(previous, digest[:]) {
@@ -137,12 +248,12 @@ func (s *Service) CreateMCPCredential(ctx context.Context, requestID, token, key
 		return out, err
 	}
 	var active, recent int
-	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE se.revoked_at IS NULL AND se.expires_at>now()), count(*) FILTER (WHERE c.created_at>now()-interval '24 hours')
+	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.deleted_at IS NULL AND se.revoked_at IS NULL AND se.expires_at>now()), count(*) FILTER (WHERE c.created_at>now()-interval '24 hours')
  FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id WHERE c.user_id=$1 AND c.organization_id=$2`, actor.UserID, actor.OrganizationID).Scan(&active, &recent)
 	if err != nil {
 		return out, err
 	}
-	if active >= 20 || recent >= 50 {
+	if active >= maxActiveMCPCredentials || recent >= maxDailyMCPCredentials {
 		return out, ErrCredentialLimit
 	}
 	credentialID, err := newID()
@@ -153,13 +264,14 @@ func (s *Service) CreateMCPCredential(ctx context.Context, requestID, token, key
 	if err != nil {
 		return out, err
 	}
+	prefix := TokenDisplayPrefix(secret)
 	now := time.Now().UTC().Truncate(time.Second)
 	expires := now.Add(time.Duration(in.TTLDays) * 24 * time.Hour)
 	_, err = tx.Exec(ctx, `INSERT INTO station.sessions(session_id,user_id,organization_id,token_hash,issued_at,expires_at,revocation_version,credential_kind) VALUES($1,$2,$3,$4,$5,$6,$7,'self_mcp')`, credentialID, actor.UserID, actor.OrganizationID, hash, now, expires, actor.RevocationVersion)
 	if err != nil {
 		return out, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO station.self_mcp_credentials(credential_id,user_id,organization_id,label,client_id,creation_key,request_sha256,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, credentialID, actor.UserID, actor.OrganizationID, in.Label, in.ClientID, key, digest[:], now)
+	_, err = tx.Exec(ctx, `INSERT INTO station.self_mcp_credentials(credential_id,user_id,organization_id,label,client_id,creation_key,request_sha256,created_at,token_prefix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, credentialID, actor.UserID, actor.OrganizationID, in.Label, client, key, digest[:], now, prefix)
 	if err != nil {
 		return out, err
 	}
@@ -169,7 +281,7 @@ func (s *Service) CreateMCPCredential(ctx context.Context, requestID, token, key
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	return MCPCredentialCreation{MCPCredential{credentialID, in.Label, in.ClientID, now, expires, nil, 1}, secret, true}, nil
+	return MCPCredentialCreation{MCPCredential{ID: credentialID, Label: in.Label, ClientID: client, TokenPrefix: prefix, CreatedAt: now, ExpiresAt: expires, Revision: 1}, secret, true}, nil
 }
 
 func (s *Service) ListMCPCredentials(ctx context.Context, token, after string, limit int) (MCPCredentialPage, error) {
@@ -186,7 +298,7 @@ func (s *Service) ListMCPCredentials(ctx context.Context, token, after string, l
 	if err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, `SELECT `+credentialColumns+` FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id WHERE c.user_id=$1 AND c.organization_id=$2 AND ($3='' OR c.credential_id::text<$3) ORDER BY c.credential_id DESC LIMIT $4`, actor.UserID, actor.OrganizationID, after, limit+1)
+	rows, err := tx.Query(ctx, `SELECT `+credentialColumns+` FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id WHERE c.user_id=$1 AND c.organization_id=$2 AND c.deleted_at IS NULL AND ($3='' OR c.credential_id::text<$3) ORDER BY c.credential_id DESC LIMIT $4`, actor.UserID, actor.OrganizationID, after, limit+1)
 	if err != nil {
 		return out, err
 	}
@@ -224,15 +336,15 @@ func (s *Service) RevokeMCPCredential(ctx context.Context, requestID, token, id 
 	if err != nil {
 		return out, err
 	}
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,20261202))`, actor.UserID+":"+actor.OrganizationID); err != nil {
+	if err = ownerLock(ctx, tx, actor); err != nil {
 		return out, err
 	}
-	out, err = scanCredential(tx.QueryRow(ctx, `SELECT `+credentialColumns+` FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id WHERE c.credential_id=$1 AND c.user_id=$2 AND c.organization_id=$3 FOR UPDATE OF c,se`, id, actor.UserID, actor.OrganizationID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, Denied
-	}
+	out, err = lockOwnedCredential(ctx, tx, actor, id)
 	if err != nil {
 		return out, err
+	}
+	if out.DeletedAt != nil {
+		return MCPCredential{}, Conflict
 	}
 	if out.RevokedAt != nil {
 		return out, tx.Commit(ctx)
@@ -252,5 +364,99 @@ func (s *Service) RevokeMCPCredential(ctx context.Context, requestID, token, id 
 	}
 	out.Revision++
 	out.RevokedAt = &now
+	return out, tx.Commit(ctx)
+}
+
+// DeleteMCPCredential logically deletes the caller's own credential. Ownership
+// is checked before idempotency: unknown or foreign ids are Denied, an existing
+// tombstone of the same owner returns the same success without new revision or
+// audit, and a live row requires the current revision.
+func (s *Service) DeleteMCPCredential(ctx context.Context, requestID, token, id string, revision int64) (MCPCredentialDeletion, error) {
+	var out MCPCredentialDeletion
+	if !validUUIDv7(id) || revision < 1 {
+		return out, Invalid
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(context.Background())
+	actor, err := s.credentialActor(ctx, tx, token)
+	if err != nil {
+		return out, err
+	}
+	if err = ownerLock(ctx, tx, actor); err != nil {
+		return out, err
+	}
+	current, err := lockOwnedCredential(ctx, tx, actor, id)
+	if err != nil {
+		return out, err
+	}
+	if current.DeletedAt != nil {
+		return MCPCredentialDeletion{true, id}, tx.Commit(ctx)
+	}
+	if current.Revision != revision {
+		return out, Conflict
+	}
+	if _, err = tx.Exec(ctx, `UPDATE station.sessions SET revoked_at=COALESCE(revoked_at,now()) WHERE session_id=$1`, id); err != nil {
+		return out, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE station.self_mcp_credentials SET deleted_at=now(),revision=revision+1 WHERE credential_id=$1`, id); err != nil {
+		return out, err
+	}
+	if err = audit(ctx, tx, requestID, "identity.self_mcp.delete", "succeeded", &actor.UserID, &actor.OrganizationID, &id); err != nil {
+		return out, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return out, err
+	}
+	return MCPCredentialDeletion{true, id}, nil
+}
+
+// ProbeMCPCredential checks the server-side state of the caller's own
+// credential. It never uses the target secret, never calls BusinessMe and never
+// writes last_used_at or revision.
+func (s *Service) ProbeMCPCredential(ctx context.Context, token, id string) (MCPCredentialProbe, error) {
+	var out MCPCredentialProbe
+	if !validUUIDv7(id) {
+		return out, Invalid
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(context.Background())
+	actor, err := s.credentialActor(ctx, tx, token)
+	if err != nil {
+		return out, err
+	}
+	var kind, userState, orgState, role string
+	var revoked, deleted, locked *time.Time
+	var expires time.Time
+	var sessionVersion, userVersion int64
+	var active bool
+	err = tx.QueryRow(ctx, `SELECT se.credential_kind,se.revoked_at,se.expires_at,se.revocation_version,u.revocation_version,u.status,u.locked_until,o.status,m.role,m.active,c.deleted_at
+ FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id
+ JOIN station.users u ON u.user_id=c.user_id JOIN station.organizations o ON o.organization_id=c.organization_id
+ JOIN station.memberships m ON m.user_id=c.user_id AND m.organization_id=c.organization_id
+ WHERE c.credential_id=$1 AND c.user_id=$2 AND c.organization_id=$3`, id, actor.UserID, actor.OrganizationID).Scan(&kind, &revoked, &expires, &sessionVersion, &userVersion, &userState, &locked, &orgState, &role, &active, &deleted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, Denied
+	}
+	if err != nil {
+		return out, err
+	}
+	now := time.Now().UTC()
+	if kind != "self_mcp" {
+		return out, Denied
+	}
+	if locked != nil && locked.After(now) {
+		return out, Locked
+	}
+	if revoked != nil || deleted != nil || !expires.After(now) || sessionVersion != userVersion ||
+		userState != "active" || orgState != "active" || !active || (role != "admin" && role != "member") {
+		return out, Conflict
+	}
+	out = MCPCredentialProbe{OK: true, Status: "active", CredentialID: id, ExpiresAt: expires.UTC()}
 	return out, tx.Commit(ctx)
 }
