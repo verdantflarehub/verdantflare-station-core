@@ -245,7 +245,7 @@ func (s *Service) projectAppCenterViewV2(
 				sv, hasView = views[appID]
 			}
 			if hasView {
-				if sv.Runtime.Quality == "conflict" || sv.Runtime.State == "conflict" {
+				if sv.Runtime.Quality == "conflict" || sv.Runtime.State == "conflict" || sv.Runtime.ReasonCode == "IDENTITY_CONFLICT" || appcenter.IsConflictReason(&sv.Runtime.ReasonCode) {
 					in.BindingConflict = true
 				} else {
 					switch sv.Runtime.State {

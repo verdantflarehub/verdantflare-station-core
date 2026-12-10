@@ -782,3 +782,82 @@ func TestProjectAppCenterViewV2StopTimeoutConvergesWithoutSSE(t *testing.T) {
 		t.Fatalf("converged card failed semantics: %v", err)
 	}
 }
+
+func TestProjectAppCenterViewV2IdentityConflictProjectsBindingConflict(t *testing.T) {
+	stationID := uuid.Must(uuid.NewV7()).String()
+	instID := uuid.Must(uuid.NewV7()).String()
+	actor := identity.IdentityContext{
+		UserID:         uuid.Must(uuid.NewV7()).String(),
+		OrganizationID: uuid.Must(uuid.NewV7()).String(),
+		StationID:      stationID,
+		Roles:          []string{"admin"},
+		Scopes:         []string{"app:read", "app:manage"},
+	}
+	catalogItems := []catalog.SnapshotItem{{
+		Item:       catalog.Item{Entry: catalog.Entry{AppID: "world-dlss5", DisplayName: "DLSS 5", GroupID: "system", Brand: "vf", Version: "0.1.3"}, ModelStatus: "not_required"},
+		Registered: true,
+	}}
+	instByApp := map[string]Installation{
+		"world-dlss5": {
+			InstallationID: instID,
+			OrganizationID: actor.OrganizationID,
+			StationID:      stationID,
+			AppID:          "world-dlss5",
+			AppVersion:     "0.1.3",
+			State:          "installed",
+			DesiredState:   "running",
+			Revision:       2,
+		},
+	}
+	svc := &Service{StationID: stationID}
+
+	for _, reasonCode := range []string{"IDENTITY_CONFLICT", "MULTIPLE_WORKLOAD_BINDINGS"} {
+		views := map[string]appstate.MemoryView{
+			instID: {Runtime: appstate.Runtime{Quality: "unknown", State: "unknown", ReasonCode: reasonCode}},
+		}
+		view := svc.projectAppCenterViewV2(actor, "req-binding-conflict-"+reasonCode, nil, catalogItems, views, instByApp, nil, nil, nil)
+		rawView, err := json.Marshal(view)
+		if err != nil {
+			t.Fatalf("marshal ViewV2 (%s): %v", reasonCode, err)
+		}
+		var decoded appcenter.ViewV2
+		if err := appcenter.Decode(bytes.NewReader(rawView), "v2/view", 1<<20, &decoded); err != nil {
+			t.Fatalf("ViewV2 (%s) failed v2/view JSON Schema: %v\nJSON: %s", reasonCode, err, string(rawView))
+		}
+		if len(view.Items) != 1 {
+			t.Fatalf("expected 1 card (%s), got %d", reasonCode, len(view.Items))
+		}
+		card := view.Items[0]
+		if err := appcenter.ValidateCardV2Semantics(card); err != nil {
+			t.Fatalf("card (%s) failed semantics: %v", reasonCode, err)
+		}
+		if card.State != "abnormal" || card.StateReason == nil || *card.StateReason != "BINDING_CONFLICT" {
+			t.Fatalf("reasonCode=%s projected state=%q stateReason=%v, want abnormal/BINDING_CONFLICT", reasonCode, card.State, card.StateReason)
+		}
+		hasRestart := false
+		openEnabled := false
+		var actionSpecs []string
+		for i := range card.Actions {
+			a := &card.Actions[i]
+			if a.Kind == "restart" {
+				hasRestart = true
+			}
+			if a.Kind == "open" && a.Enabled {
+				openEnabled = true
+			}
+			if a.Enabled {
+				actionSpecs = append(actionSpecs, a.Kind+":"+a.Variant+":"+a.Placement)
+			}
+		}
+		if hasRestart {
+			t.Fatalf("reasonCode=%s must not project generic restart action: %+v", reasonCode, card.Actions)
+		}
+		if openEnabled {
+			t.Fatalf("reasonCode=%s must not project an enabled open action: %+v", reasonCode, card.Actions)
+		}
+		wantEnabled := []string{"install:adopt:primary", "remove:default:menu"}
+		if !reflect.DeepEqual(actionSpecs, wantEnabled) || len(card.Actions) != 2 {
+			t.Fatalf("reasonCode=%s actions = %+v (enabled=%v), want exactly %v", reasonCode, card.Actions, actionSpecs, wantEnabled)
+		}
+	}
+}
