@@ -173,6 +173,42 @@ func TestProjectCardV2StatesAndRules(t *testing.T) {
 		t.Fatalf("stopped card violates D1 Option A: %+v", stoppedCard.Actions)
 	}
 
+	// Unconfirmed installations (pending first-time install, failed INSTALL_INCOMPLETE, unbound BINDING_CONFLICT)
+	// must NOT fabricate installedVersion so My Apps excludes them and schema validation passes.
+	pendingInstall := ProjectCardV2(CardV2Input{
+		CardKey: "image-sr", AppID: "image-sr", Display: baseDisplay,
+		Installed: true, InstallationState: "pending", InstalledVersion: "1.0.0", CandidateVersion: "1.0.0",
+		DesiredState: "running", HasActiveOperation: true,
+		ActiveOp: &ProgressV2{
+			OperationID: "01937a2b-0000-7000-8000-000000000077", Verb: "installing", StepIndex: 1, Step: "downloading",
+			DownloadedBytes: 0, StartedAt: "2026-12-10T05:00:00Z", DeadlineAt: "2026-12-10T05:30:00Z",
+		},
+		CanManage: true,
+	})
+	if pendingInstall.State != "processing" || pendingInstall.InstalledVersion != nil || pendingInstall.DesiredState != nil || len(pendingInstall.Actions) != 0 {
+		t.Fatalf("first-time pending install must have installedVersion=nil, desiredState=nil, actions=[]: %+v", pendingInstall)
+	}
+	assertCardSchemaV2(t, pendingInstall)
+
+	failedInstall := ProjectCardV2(CardV2Input{
+		CardKey: "image-sr", AppID: "image-sr", Display: baseDisplay,
+		Installed: true, InstallationState: "failed", InstalledVersion: "1.0.0", CandidateVersion: "1.0.0",
+		DesiredState: "running", CanManage: true,
+	})
+	if failedInstall.State != "abnormal" || failedInstall.StateReason == nil || *failedInstall.StateReason != "INSTALL_INCOMPLETE" || failedInstall.InstalledVersion != nil {
+		t.Fatalf("INSTALL_INCOMPLETE must not fabricate installedVersion: %+v", failedInstall)
+	}
+	assertCardSchemaV2(t, failedInstall)
+
+	conflictCard := ProjectCardV2(CardV2Input{
+		CardKey: "image-sr", AppID: "image-sr", Display: baseDisplay,
+		Installed: false, BindingConflict: true, CandidateVersion: "1.0.0", CanManage: true,
+	})
+	if conflictCard.State != "abnormal" || conflictCard.StateReason == nil || *conflictCard.StateReason != "BINDING_CONFLICT" || conflictCard.InstalledVersion != nil || conflictCard.DesiredState == nil {
+		t.Fatalf("unbound BINDING_CONFLICT must satisfy abnormal desiredState schema with installedVersion=nil: %+v", conflictCard)
+	}
+	assertCardSchemaV2(t, conflictCard)
+
 	// ProjectLastOperationV2: failed + OPERATION_TIMEOUT -> timed_out.
 	last := ProjectLastOperationV2("01937a2b-0000-7000-8000-000000000009", "stop", "failed", "OPERATION_TIMEOUT", "operation timed out", time.Date(2026, 12, 8, 6, 0, 0, 0, time.UTC))
 	if last == nil || last.Result != "timed_out" || last.Action != "stop" {

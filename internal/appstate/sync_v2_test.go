@@ -99,6 +99,30 @@ func TestSyncHubV2LifecycleAndCoalescing(t *testing.T) {
 	if !stale {
 		t.Fatal("expected snapshot stale after 181s")
 	}
+
+	// Late-joining 2nd subscriber receives immediate fresh snapshot frame without extra scan.
+	now = now.Add(1 * time.Second)
+	_, chA, unsubA := hub.Subscribe("org-1")
+	defer unsubA()
+	select {
+	case <-chA:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for first subscriber snapshot")
+	}
+	scansBeforeSecond := scans.Load()
+	_, chB, unsubB := hub.Subscribe("org-1")
+	defer unsubB()
+	select {
+	case evB := <-chB:
+		if evB.Event != "snapshot" {
+			t.Fatalf("expected immediate snapshot for 2nd subscriber, got %s", evB.Event)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("2nd subscriber did not receive immediate fresh snapshot hint")
+	}
+	if scans.Load() != scansBeforeSecond {
+		t.Fatalf("2nd subscriber must not trigger an extra scan: before=%d after=%d", scansBeforeSecond, scans.Load())
+	}
 }
 
 func TestSyncHubV2ProgressThrottleAndMonotonicity(t *testing.T) {

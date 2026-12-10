@@ -483,6 +483,14 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 		return reject(400, "INVALID_ARGUMENT", "targetVersion must be null for start, stop, restart, and remove", nil)
 	} else if targetCard.InstalledVersion != nil {
 		appVersion = *targetCard.InstalledVersion
+	} else if storageAction == "delete" {
+		err := s.Pool.QueryRow(ctx, `SELECT app_version FROM station.app_installations WHERE station_id=$1 AND organization_id=$2 AND app_id=$3 AND state<>'removed' ORDER BY revision DESC LIMIT 1`, s.StationID, user.OrganizationID, targetCard.AppID).Scan(&appVersion)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return reject(422, "ACTION_NOT_ALLOWED", "Unable to read installation version", nil)
+		}
+		if errors.Is(err, pgx.ErrNoRows) && appVersion == "" && targetCard.CandidateVersion != nil {
+			appVersion = *targetCard.CandidateVersion
+		}
 	}
 
 	op, replayed, err := s.submitProtectedV2(ctx, user, Command{

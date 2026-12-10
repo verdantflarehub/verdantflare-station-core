@@ -378,8 +378,9 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 		in.Display.ResourceTags = []string{}
 	}
 
+	isConfirmedInstalled := in.Installed && (in.InstallationState == "" || in.InstallationState == "installed")
 	var installedVer *string
-	if in.InstalledVersion != "" {
+	if isConfirmedInstalled && in.InstalledVersion != "" {
 		v := in.InstalledVersion
 		installedVer = &v
 	}
@@ -404,7 +405,7 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 	case in.HasActiveOperation && in.ActiveOp != nil:
 		card.State = "processing"
 		card.Progress = in.ActiveOp
-		if in.Installed && in.DesiredState != "" {
+		if isConfirmedInstalled && in.DesiredState != "" {
 			d := in.DesiredState
 			card.DesiredState = &d
 		}
@@ -414,10 +415,8 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 		m := "检测到已有外部部署，请接管或移除"
 		card.StateReason = &r
 		card.StateMessage = &m
-		if in.Installed && in.DesiredState != "" {
-			d := in.DesiredState
-			card.DesiredState = &d
-		}
+		d := normalizeDesiredState(in.DesiredState)
+		card.DesiredState = &d
 	case !in.Installed || in.InstallationState == "removed":
 		card.State = "not_installed"
 		card.InstalledVersion = nil
@@ -523,7 +522,7 @@ func projectActionsV2(in CardV2Input, card CardV2) []ActionV2 {
 			Variant:    "default",
 		}}
 	case "processing":
-		if in.Installed {
+		if in.Installed && (in.InstallationState == "" || in.InstallationState == "installed") {
 			return []ActionV2{{
 				Kind:       "open",
 				Enabled:    false,

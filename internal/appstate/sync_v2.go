@@ -128,11 +128,29 @@ func (h *SyncHubV2) Subscribe(orgID string) (uint64, <-chan SSEEventV2, func()) 
 	h.subscribers[id] = &subscriberV2{orgID: orgID, ch: ch}
 	wasEmpty := len(h.subscribers) == 1
 	var loopCtx context.Context
+	var seedFrame *SSEEventV2
 	if wasEmpty {
 		loopCtx, h.tickerCancel = context.WithCancel(context.Background())
+	} else if h.lastRevision != "" && h.syncedAt != nil && h.now().UTC().Sub(*h.syncedAt) <= h.snapshotTTL {
+		ev := appcenter.SnapshotEventV2{
+			SchemaVersion: appcenter.SchemaVersionV2,
+			Type:          "snapshot",
+			Revision:      h.lastRevision,
+			Cause:         "periodic",
+			EmittedAt:     h.now().UTC().Format(time.RFC3339),
+		}
+		if raw, err := json.Marshal(ev); err == nil {
+			seedFrame = &SSEEventV2{Event: "snapshot", Data: raw}
+		}
 	}
 	h.mu.Unlock()
 
+	if seedFrame != nil {
+		select {
+		case ch <- *seedFrame:
+		default:
+		}
+	}
 	if wasEmpty {
 		go h.runPeriodic(loopCtx)
 	}
