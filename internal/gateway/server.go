@@ -32,7 +32,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/migrations"
 )
 
-const Version = "0.3.94"
+const Version = "0.3.95"
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 
@@ -310,7 +310,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == selfMCPCredentialsPath {
 		routes[r.URL.Path] = "GET, POST"
 	}
-	if selfMCPRevokeID(r.URL.Path) != "" || selfMCPProbeID(r.URL.Path) != "" {
+	if selfMCPRevokeID(r.URL.Path) != "" || selfMCPProbeID(r.URL.Path) != "" || selfMCPSecretID(r.URL.Path) != "" {
 		routes[r.URL.Path] = "POST"
 	}
 	if selfMCPItemID(r.URL.Path) != "" {

@@ -74,7 +74,7 @@ func TestTokenDisplayPrefixAndWireShape(t *testing.T) {
 	if err = json.Unmarshal(raw, &keys); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"credential_id", "label", "client_id", "token_prefix", "created_at", "expires_at", "last_used_at", "revoked_at", "deleted_at", "revision"}
+	want := []string{"credential_id", "label", "client_id", "token_prefix", "created_at", "expires_at", "last_used_at", "revoked_at", "deleted_at", "revision", "can_copy"}
 	if len(keys) != len(want) {
 		t.Fatalf("credential wire shape has %d keys: %s", len(keys), raw)
 	}
@@ -82,6 +82,9 @@ func TestTokenDisplayPrefixAndWireShape(t *testing.T) {
 		if _, ok := keys[k]; !ok {
 			t.Fatal("missing key", k)
 		}
+	}
+	if string(keys["can_copy"]) != "false" {
+		t.Fatal("default can_copy must serialize as false", string(keys["can_copy"]))
 	}
 	for _, k := range []string{"last_used_at", "revoked_at", "deleted_at"} {
 		if string(keys[k]) != "null" {
@@ -107,6 +110,9 @@ func TestSelfMCPCredentialMemberLifecycle(t *testing.T) {
 	}
 	s, err := New(p, station, time.Hour)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetMCPCredentialEncryptionKey([]byte("0123456789abcdef0123456789abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	password := uuid.NewString() + uuid.NewString()
@@ -217,8 +223,8 @@ func TestSelfMCPCredentialMemberLifecycle(t *testing.T) {
 		t.Fatalf("concurrent issuance created=%d failures=%d", created, failures)
 	}
 	page, err = s.ListMCPCredentials(ctx, member.AccessToken, "", 50)
-	if err != nil || len(page.Items) != 2 {
-		t.Fatal("concurrent request duplicated rows", err)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Label != "Codex" || !page.Items[0].CanCopy {
+		t.Fatal("active-only list expected 1 copyable row after first was revoked", page.Items, err)
 	}
 	if _, err = p.Exec(ctx, `UPDATE station.memberships SET active=false WHERE user_id=$1`, memberID); err != nil {
 		t.Fatal(err)
@@ -237,6 +243,9 @@ func TestSelfMCPCredentialAdminCannotUseManagedTokenForManagement(t *testing.T) 
 	}
 	s, err := New(p, station, time.Hour)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetMCPCredentialEncryptionKey([]byte("0123456789abcdef0123456789abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	a, err := s.Bootstrap(ctx, "bootstrap", BootstrapRequest{"owner", uuid.NewString() + uuid.NewString(), "Test"})

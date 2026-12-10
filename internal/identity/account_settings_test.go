@@ -34,6 +34,9 @@ func newAccountFixture(t *testing.T, orgName string) accountFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = s.SetMCPCredentialEncryptionKey([]byte("abcdef0123456789abcdef0123456789")); err != nil {
+		t.Fatal(err)
+	}
 	s.CoreVersion = "test-core"
 	pw := "initial-password-" + uuid.NewString()[:8]
 	admin, err := s.Bootstrap(ctx, "bootstrap", BootstrapRequest{"owner", pw, orgName})
@@ -654,7 +657,10 @@ func TestGenericMCPCredentialProbeDeleteAndLastUsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.pool.Exec(ctx, `UPDATE station.sessions SET expires_at=now()-interval '1 second' WHERE session_id=$1`, third.Credential.ID); err != nil {
+	if _, err = f.pool.Exec(ctx, `UPDATE station.sessions SET issued_at=now()-interval '2 hours',expires_at=now()-interval '1 second' WHERE session_id=$1`, third.Credential.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(ctx, `UPDATE station.self_mcp_credentials SET created_at=now()-interval '2 hours' WHERE credential_id=$1`, third.Credential.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.ProbeMCPCredential(ctx, member.AccessToken, third.Credential.ID); !errors.Is(err, Conflict) {
@@ -712,5 +718,111 @@ func TestMCPCredentialQuotaCountsTombstones(t *testing.T) {
 	}
 	if err := create(); !errors.Is(err, ErrCredentialLimit) {
 		t.Fatal("51st issuance in 24h after deleting everything", err)
+	}
+}
+
+func TestMCPCredentialSecretRevealCiphertextWipeAndMissingKeyFallback(t *testing.T) {
+	ctx := context.Background()
+	f := newAccountFixture(t, "Cipher Org")
+	s := f.svc
+	f.addLocalUser(t, "copy-member", f.admin.OrganizationID, "member")
+	member, err := s.Login(ctx, "member", LoginRequest{"copy-member", f.pw, ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key1 := uuid.NewString()
+	k1, err := s.CreateMCPCredential(ctx, "c1", member.AccessToken, key1, MCPCredentialRequest{"Copyable 1", nil, 90})
+	if err != nil || !k1.Created || !k1.Credential.CanCopy {
+		t.Fatal("create copyable", err)
+	}
+	var cipherLen int
+	var keyID string
+	if err = f.pool.QueryRow(ctx, `SELECT octet_length(secret_ciphertext),secret_key_id FROM station.self_mcp_credentials WHERE credential_id=$1`, k1.Credential.ID).Scan(&cipherLen, &keyID); err != nil || cipherLen != 71 || keyID != "v1" {
+		t.Fatalf("ciphertext metadata: len=%d key=%q err=%v", cipherLen, keyID, err)
+	}
+	// Owner reveal returns exact secret without touching last_used_at or revision, and writes reveal audit.
+	revealed, err := s.RevealMCPCredentialSecret(ctx, "rev-1", member.AccessToken, k1.Credential.ID)
+	if err != nil || revealed.CredentialID != k1.Credential.ID || revealed.Secret != k1.Secret {
+		t.Fatal("reveal mismatch", revealed, err)
+	}
+	page, err := s.ListMCPCredentials(ctx, member.AccessToken, "", 50)
+	if err != nil || len(page.Items) != 1 || !page.Items[0].CanCopy || page.Items[0].LastUsedAt != nil || page.Items[0].Revision != 1 {
+		t.Fatal("reveal mutated metadata", page.Items, err)
+	}
+	if f.count(t, `SELECT count(*) FROM station.audit_events WHERE action='identity.self_mcp.reveal' AND outcome='succeeded' AND session_id=$1`, k1.Credential.ID) != 1 {
+		t.Fatal("missing reveal audit")
+	}
+	// Admin cannot reveal member's secret (403, zero new audit); self_mcp cannot reveal (403).
+	if _, err = s.RevealMCPCredentialSecret(ctx, "admin-spy", f.admin.AccessToken, k1.Credential.ID); !errors.Is(err, Denied) {
+		t.Fatal("admin revealed member secret", err)
+	}
+	if _, err = s.RevealMCPCredentialSecret(ctx, "mcp-spy", k1.Secret, k1.Credential.ID); !errors.Is(err, Denied) {
+		t.Fatal("self_mcp revealed secret", err)
+	}
+	if f.count(t, `SELECT count(*) FROM station.audit_events WHERE action='identity.self_mcp.reveal' AND session_id=$1`, k1.Credential.ID) != 1 {
+		t.Fatal("denied reveal wrote audit")
+	}
+	// Unconfigured master key: existing ledger replay still returns 200, BusinessMe still authenticates, new issue & reveal return 503.
+	noKeySvc, err := New(f.pool, f.station, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := noKeySvc.CreateMCPCredential(ctx, "replay-nokey", member.AccessToken, key1, MCPCredentialRequest{"Copyable 1", nil, 90})
+	if err != nil || replay.Created || replay.Secret != "" || replay.Credential.ID != k1.Credential.ID {
+		t.Fatal("replay failed without master key", err)
+	}
+	if _, err = noKeySvc.CreateMCPCredential(ctx, "conflict-nokey", member.AccessToken, key1, MCPCredentialRequest{"Different", nil, 90}); !errors.Is(err, Conflict) {
+		t.Fatal("conflict replay must precede missing key check", err)
+	}
+	if _, err = noKeySvc.CreateMCPCredential(ctx, "new-nokey", member.AccessToken, uuid.NewString(), MCPCredentialRequest{"New", nil, 90}); !errors.Is(err, ErrMCPCredentialCipherUnavailable) {
+		t.Fatal("new issuance without master key must fail closed", err)
+	}
+	if _, err = noKeySvc.RevealMCPCredentialSecret(ctx, "reveal-nokey", member.AccessToken, k1.Credential.ID); !errors.Is(err, ErrMCPCredentialCipherUnavailable) {
+		t.Fatal("reveal without master key must return unavailable", err)
+	}
+	if _, err = noKeySvc.BusinessMe(ctx, "auth-nokey", k1.Secret); err != nil {
+		t.Fatal("SHA-256 BusinessMe broken by missing master key", err)
+	}
+	// Cross-row AAD swap must fail closed with 503 while leaving SHA-256 auth intact.
+	k2, err := s.CreateMCPCredential(ctx, "c2", member.AccessToken, uuid.NewString(), MCPCredentialRequest{"Copyable 2", nil, 90})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(ctx, `UPDATE station.self_mcp_credentials SET secret_ciphertext=(SELECT secret_ciphertext FROM station.self_mcp_credentials WHERE credential_id=$2) WHERE credential_id=$1`, k2.Credential.ID, k1.Credential.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.RevealMCPCredentialSecret(ctx, "aad-swap", member.AccessToken, k2.Credential.ID); !errors.Is(err, ErrMCPCredentialCipherUnavailable) {
+		t.Fatal("cross-row AAD transplant accepted", err)
+	}
+	if _, err = s.BusinessMe(ctx, "k2-auth", k2.Secret); err != nil {
+		t.Fatal("AAD failure broke token_hash auth", err)
+	}
+	// Legacy pre-0039 active row (NULL ciphertext): listed with can_copy=false, reveal returns 409.
+	k3, err := s.CreateMCPCredential(ctx, "c3", member.AccessToken, uuid.NewString(), MCPCredentialRequest{"Legacy Active", nil, 90})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(ctx, `UPDATE station.self_mcp_credentials SET secret_ciphertext=NULL,secret_key_id='' WHERE credential_id=$1`, k3.Credential.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.RevealMCPCredentialSecret(ctx, "legacy-reveal", member.AccessToken, k3.Credential.ID); !errors.Is(err, Conflict) {
+		t.Fatal("legacy hash-only reveal must return Conflict", err)
+	}
+	// Revoke k1 and delete k2: both wipe secret_ciphertext and secret_key_id, and active-only pagination with limit=1 sees only k3 (can_copy=false).
+	if _, err = s.RevokeMCPCredential(ctx, "rev-k1", member.AccessToken, k1.Credential.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DeleteMCPCredential(ctx, "del-k2", member.AccessToken, k2.Credential.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(t, `SELECT count(*) FROM station.self_mcp_credentials WHERE credential_id IN ($1,$2) AND (secret_ciphertext IS NOT NULL OR secret_key_id<>'')`, k1.Credential.ID, k2.Credential.ID) != 0 {
+		t.Fatal("revoke or delete left ciphertext behind")
+	}
+	if _, err = s.RevealMCPCredentialSecret(ctx, "revoked-reveal", member.AccessToken, k1.Credential.ID); !errors.Is(err, Conflict) {
+		t.Fatal("revoked reveal must return Conflict", err)
+	}
+	p1, err := s.ListMCPCredentials(ctx, member.AccessToken, "", 1)
+	if err != nil || len(p1.Items) != 1 || p1.Items[0].ID != k3.Credential.ID || p1.Items[0].CanCopy || p1.Next != "" {
+		t.Fatalf("limit=1 active pagination failed: %+v err=%v", p1, err)
 	}
 }

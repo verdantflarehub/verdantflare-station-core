@@ -24,6 +24,7 @@ func TestAccountSettingsProtocolGuardsWithoutDatabase(t *testing.T) {
 	id := uuid.Must(uuid.NewV7()).String()
 	item := selfMCPCredentialsPath + "/" + id
 	probe := item + "/probe"
+	secretPath := item + "/secret"
 	type tc struct {
 		name, method, path, body string
 		mutate                   func(*http.Request)
@@ -46,6 +47,8 @@ func TestAccountSettingsProtocolGuardsWithoutDatabase(t *testing.T) {
 		{"item POST", "POST", item, "{}", nil, 405},
 		{"probe GET", "GET", probe, "", nil, 405},
 		{"probe DELETE", "DELETE", probe, "", nil, 405},
+		{"secret GET", "GET", secretPath, "", nil, 405},
+		{"secret DELETE", "DELETE", secretPath, "", nil, 405},
 		{"uuidv4 item", "DELETE", selfMCPCredentialsPath + "/" + uuid.NewString(), "", nil, 404},
 		{"uppercase item", "DELETE", selfMCPCredentialsPath + "/" + strings.ToUpper(id), "", nil, 404},
 		{"nested item", "DELETE", item + "/extra", "", nil, 404},
@@ -99,6 +102,12 @@ func TestAccountSettingsProtocolGuardsWithoutDatabase(t *testing.T) {
 		{"probe secret field", "POST", probe, `{"secret":"x"}`, nil, 400},
 		{"probe empty", "POST", probe, ``, nil, 400},
 		{"probe array", "POST", probe, `[]`, nil, 400},
+		{"secret If-Match", "POST", secretPath, `{}`, set("If-Match", `"1"`), 400},
+		{"secret Idempotency-Key", "POST", secretPath, `{}`, set("Idempotency-Key", uuid.NewString()), 400},
+		{"secret query", "POST", secretPath + "?x=1", `{}`, nil, 400},
+		{"secret extra field", "POST", secretPath, `{"secret":"x"}`, nil, 400},
+		{"secret empty", "POST", secretPath, ``, nil, 400},
+		{"secret array", "POST", secretPath, `[]`, nil, 400},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -144,7 +153,7 @@ func TestAccountSettingsFaultMapping(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"code":"PRECONDITION_FAILED"`) {
 		t.Fatal(w.Body.String())
 	}
-	for err, want := range map[error]int{identity.Conflict: 409, identity.ErrCredentialLimit: 429, identity.Denied: 403} {
+	for err, want := range map[error]int{identity.Conflict: 409, identity.ErrCredentialLimit: 429, identity.Denied: 403, identity.ErrMCPCredentialCipherUnavailable: 503} {
 		w := httptest.NewRecorder()
 		credentialFailure(w, "rid", err)
 		if w.Code != want || (want == 409 && strings.Contains(w.Body.String(), "initialized")) {
@@ -165,6 +174,9 @@ func TestAccountSettingsHTTPJourney(t *testing.T) {
 	}
 	svc, err := identity.New(pool, station, time.Hour)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.SetMCPCredentialEncryptionKey([]byte("0123456789abcdef0123456789abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	svc.CoreVersion = Version
@@ -248,10 +260,21 @@ func TestAccountSettingsHTTPJourney(t *testing.T) {
 	var page struct {
 		Items []map[string]json.RawMessage `json:"items"`
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 || len(page.Items[0]) != 10 || string(page.Items[0]["deleted_at"]) != "null" || string(page.Items[0]["last_used_at"]) != "null" {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 || len(page.Items[0]) != 11 || string(page.Items[0]["can_copy"]) != "true" || string(page.Items[0]["deleted_at"]) != "null" || string(page.Items[0]["last_used_at"]) != "null" {
 		t.Fatal("list shape", w.Body.String())
 	}
 	id := created.Credential.ID
+	w = call("POST", selfMCPCredentialsPath+"/"+id+"/secret", member.AccessToken, `{}`, nil)
+	var revealed identity.MCPCredentialSecret
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &revealed) != nil || revealed.CredentialID != id || revealed.Secret != created.Secret {
+		t.Fatal("reveal", w.Code, w.Body.String())
+	}
+	if w = call("POST", selfMCPCredentialsPath+"/"+id+"/secret", admin.AccessToken, `{}`, nil); w.Code != 403 {
+		t.Fatal("foreign reveal", w.Code)
+	}
+	if w = call("POST", selfMCPCredentialsPath+"/"+id+"/secret", created.Secret, `{}`, nil); w.Code != 403 {
+		t.Fatal("reveal with self_mcp", w.Code)
+	}
 	w = call("POST", selfMCPCredentialsPath+"/"+id+"/probe", member.AccessToken, `{}`, nil)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) || !strings.Contains(w.Body.String(), `"status":"active"`) || !strings.Contains(w.Body.String(), `"credential_id":"`+id+`"`) {
 		t.Fatal("probe", w.Code, w.Body.String())
@@ -281,6 +304,9 @@ func TestAccountSettingsHTTPJourney(t *testing.T) {
 	}
 	if w = call("POST", selfMCPCredentialsPath+"/"+id+"/probe", member.AccessToken, `{}`, nil); w.Code != 409 {
 		t.Fatal("probe deleted", w.Code)
+	}
+	if w = call("POST", selfMCPCredentialsPath+"/"+id+"/secret", member.AccessToken, `{}`, nil); w.Code != 409 {
+		t.Fatal("reveal deleted", w.Code)
 	}
 	if w = call("GET", selfMCPCredentialsPath, member.AccessToken, "", nil); w.Code != 200 || strings.Contains(w.Body.String(), id) {
 		t.Fatal("tombstone listed", w.Body.String())

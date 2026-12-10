@@ -20,7 +20,7 @@ import (
 var files embed.FS
 
 const ContractsMajor = 1
-const Version = 38
+const Version = 39
 
 // Keep serving strict unless a bridge release has been verified on both
 // its embedded schema and the immediately preceding schema.

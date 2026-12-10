@@ -106,6 +106,12 @@ func run() int {
 	// version is reported by GET /station/settings/v1 as core_version.
 	service.StationName = c.StationName
 	service.CoreVersion = gateway.Version
+	if len(c.MCPCredentialEncryptionKey) > 0 {
+		if err = service.SetMCPCredentialEncryptionKey(c.MCPCredentialEncryptionKey); err != nil {
+			logger.Error("configuration_invalid", "field", "STATION_MCP_CREDENTIAL_ENCRYPTION_KEY")
+			return 1
+		}
+	}
 	if mode == "bind-mcp-token" {
 		expires, err := time.Parse(time.RFC3339, os.Getenv("STATION_MCP_TOKEN_EXPIRES_AT"))
 		if err != nil {

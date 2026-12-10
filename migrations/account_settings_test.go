@@ -9,7 +9,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/testdb"
 )
 
-// Frozen checksums of every migration before 0038. Any byte change to a
+// Frozen checksums of every migration before 0039. Any byte change to a
 // historical migration breaks installed Stations (history mismatch).
 var frozenMigrationChecksums = map[string]string{
 	"0001_identity.sql":                           "9e8cdb2d5cc6a7540359417f43ecd5db1135e665efaef5f67b5b2c20423d8f59",
@@ -49,6 +49,7 @@ var frozenMigrationChecksums = map[string]string{
 	"0035_appcenter_force_upgrade.sql":            "82975d20a216f98836724b14a03fa7aa199036f4b8b396a6bc493d64ca7d8e2c",
 	"0036_appcenter_lifecycle_v2.sql":             "0b5744c9c183782f772e3c10aa0ab8c31c03ee47b7c45da3e03f9c4bc41723d9",
 	"0037_operator_remove_options.sql":            "d8b2934b41ac0b54a13a8cc87f92b295ed8404de1ea27ae4b1ada6cce2b676a8",
+	"0038_studio_account_settings.sql":            "c1d891541b26699dfec2bfe3cfed72ddf7f84504a96fea29c3489f0c90444f83",
 }
 
 func TestHistoricalMigrationsAreByteFrozen(t *testing.T) {
@@ -56,10 +57,10 @@ func TestHistoricalMigrationsAreByteFrozen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(frozenMigrationChecksums) != 37 {
-		t.Fatal("golden list must cover 0001-0037", len(frozenMigrationChecksums))
+	if len(frozenMigrationChecksums) != 38 {
+		t.Fatal("golden list must cover 0001-0038", len(frozenMigrationChecksums))
 	}
-	for _, m := range all[:37] {
+	for _, m := range all[:38] {
 		if want, ok := frozenMigrationChecksums[m.name]; !ok || want != m.checksum {
 			t.Fatalf("historical migration %s changed: %s", m.name, m.checksum)
 		}
@@ -71,12 +72,32 @@ func TestAccountSettingsMigrationSequenceAndDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if Version != 38 || len(all) != Version || servingSchemaFloor != Version {
+	if Version != 39 || len(all) != Version || servingSchemaFloor != Version {
 		t.Fatalf("Version=%d len=%d floor=%d", Version, len(all), servingSchemaFloor)
 	}
 	m := all[37]
 	if m.version != 38 || m.name != "0038_studio_account_settings.sql" || len(m.checksum) != 64 {
 		t.Fatalf("unexpected 0038 metadata: %+v", m.name)
+	}
+	m39 := all[38]
+	if m39.version != 39 || m39.name != "0039_studio_mcp_key_copy.sql" || len(m39.checksum) != 64 {
+		t.Fatalf("unexpected 0039 metadata: %+v", m39.name)
+	}
+	for _, fragment := range []string{
+		"ADD COLUMN secret_ciphertext bytea",
+		"ADD COLUMN secret_key_id text NOT NULL DEFAULT ''",
+		"ADD CONSTRAINT self_mcp_credentials_secret_ciphertext_check",
+		"octet_length(secret_ciphertext) >= 29",
+		"octet_length(secret_ciphertext) <= 256",
+	} {
+		if !strings.Contains(m39.sql, fragment) {
+			t.Fatal("0039 missing", fragment)
+		}
+	}
+	for _, forbidden := range []string{"DROP TABLE", "DROP COLUMN", "TRUNCATE", "DELETE FROM"} {
+		if strings.Contains(m39.sql, forbidden) {
+			t.Fatal("0039 contains forbidden statement", forbidden)
+		}
 	}
 	for _, fragment := range []string{
 		"ADD COLUMN display_name text NOT NULL DEFAULT ''",
@@ -220,5 +241,70 @@ func TestAccountSettingsUpgrade37To38PreservesLegacyCredentials(t *testing.T) {
 	}
 	if _, err = pool.Exec(ctx, `UPDATE station.configuration SET display_name=repeat('名',64)`); err != nil {
 		t.Fatal("64-rune display name rejected", err)
+	}
+}
+
+func TestAccountSettingsUpgrade38To39AndCiphertextConstraints(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	station := uuid.Must(uuid.NewV7()).String()
+	all, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = apply(ctx, pool, station, all[:38]); err != nil {
+		t.Fatal(err)
+	}
+	if err = check(ctx, pool, station, all, 39); err == nil {
+		t.Fatal("39 serving check admitted a 38 schema")
+	}
+	user := uuid.Must(uuid.NewV7()).String()
+	org := uuid.Must(uuid.NewV7()).String()
+	cred := uuid.Must(uuid.NewV7()).String()
+	if _, err = pool.Exec(ctx, `INSERT INTO station.users(user_id,username,password_hash) VALUES($1,'pre39-owner','x')`, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO station.organizations(organization_id,name) VALUES($1,'Pre39 Org')`, org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO station.memberships(user_id,organization_id,role) VALUES($1,$2,'member')`, user, org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO station.sessions(session_id,user_id,organization_id,token_hash,issued_at,expires_at,revocation_version,credential_kind) VALUES($1,$2,$3,decode(repeat('11',32),'hex'),now(),now()+interval '30 days',0,'self_mcp')`, cred, user, org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO station.self_mcp_credentials(credential_id,user_id,organization_id,label,creation_key,request_sha256,token_prefix) VALUES($1,$2,$3,'Pre39 Key',$4,decode(repeat('22',32),'hex'),'vfs_••••9a4c')`, cred, user, org, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = Apply(ctx, pool, station); err != nil {
+			t.Fatal("38->39 upgrade failed", err)
+		}
+	}
+	if err = Check(ctx, pool, station); err != nil {
+		t.Fatal(err)
+	}
+	var cipherBytes []byte
+	var keyID string
+	if err = pool.QueryRow(ctx, `SELECT secret_ciphertext,secret_key_id FROM station.self_mcp_credentials WHERE credential_id=$1`, cred).Scan(&cipherBytes, &keyID); err != nil {
+		t.Fatal(err)
+	}
+	if cipherBytes != nil || keyID != "" {
+		t.Fatalf("expected pre-0039 row to have nil ciphertext and empty key id: len=%d key=%q", len(cipherBytes), keyID)
+	}
+	for _, bad := range []string{
+		`UPDATE station.self_mcp_credentials SET secret_key_id='v1' WHERE credential_id='` + cred + `'`,
+		`UPDATE station.self_mcp_credentials SET secret_ciphertext=decode(repeat('aa',71),'hex'),secret_key_id='' WHERE credential_id='` + cred + `'`,
+		`UPDATE station.self_mcp_credentials SET secret_ciphertext=decode(repeat('aa',28),'hex'),secret_key_id='v1' WHERE credential_id='` + cred + `'`,
+		`UPDATE station.self_mcp_credentials SET secret_ciphertext=decode(repeat('aa',257),'hex'),secret_key_id='v1' WHERE credential_id='` + cred + `'`,
+		`UPDATE station.self_mcp_credentials SET secret_ciphertext=decode(repeat('aa',71),'hex'),secret_key_id=' v1 ' WHERE credential_id='` + cred + `'`,
+		`UPDATE station.self_mcp_credentials SET secret_ciphertext=decode(repeat('aa',71),'hex'),secret_key_id=repeat('k',33) WHERE credential_id='` + cred + `'`,
+	} {
+		if _, err = pool.Exec(ctx, bad); err == nil {
+			t.Fatal("0039 constraint accepted invalid paired state:", bad)
+		}
+	}
+	if _, err = pool.Exec(ctx, `UPDATE station.self_mcp_credentials SET secret_ciphertext=decode(repeat('aa',71),'hex'),secret_key_id='v1' WHERE credential_id=$1`, cred); err != nil {
+		t.Fatal("valid 71-byte ciphertext rejected", err)
 	}
 }

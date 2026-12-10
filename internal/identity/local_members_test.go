@@ -26,6 +26,9 @@ func localMembersFixture(t *testing.T) (*Service, Session) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = s.SetMCPCredentialEncryptionKey([]byte("11223344556677889900aabbccddeeff")); err != nil {
+		t.Fatal(err)
+	}
 	admin, err := s.Bootstrap(ctx, "member-bootstrap", BootstrapRequest{"member-owner", uuid.NewString(), "Member tests"})
 	if err != nil {
 		t.Fatal(err)
@@ -131,6 +134,10 @@ func TestLocalMemberActivationLifecycle(t *testing.T) {
 	result, err := s.UpdateLocalMember(ctx, "disable", admin.AccessToken, member.UserID, 2, false)
 	if err != nil || result.Member.Status != "disabled" || result.Member.Revision != 3 {
 		t.Fatal("disable failed", err)
+	}
+	var leftover int
+	if err = s.Pool.QueryRow(ctx, `SELECT count(*) FROM station.self_mcp_credentials WHERE user_id=$1 AND organization_id=$2 AND (secret_ciphertext IS NOT NULL OR secret_key_id<>'')`, member.UserID, admin.OrganizationID).Scan(&leftover); err != nil || leftover != 0 {
+		t.Fatal("member disable left recoverable ciphertext", leftover, err)
 	}
 	for _, token := range []string{member.AccessToken, credential.Secret} {
 		if _, err = s.BusinessMe(ctx, "disabled", token); !errors.Is(err, Revoked) && !errors.Is(err, Denied) {

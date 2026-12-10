@@ -255,7 +255,11 @@ func (s *Service) UpdateLocalMember(ctx context.Context, requestID, token, userI
 			return out, err
 		}
 		if _, err = tx.Exec(ctx, `WITH revoked AS (UPDATE station.sessions SET revoked_at=now() WHERE user_id=$1 AND organization_id=$2 AND revoked_at IS NULL RETURNING session_id)
- UPDATE station.self_mcp_credentials SET revision=revision+1 WHERE credential_id IN (SELECT session_id FROM revoked)`, userID, actor.OrganizationID); err != nil {
+ UPDATE station.self_mcp_credentials
+ SET secret_ciphertext=NULL,
+     secret_key_id='',
+     revision=CASE WHEN credential_id IN (SELECT session_id FROM revoked) THEN revision+1 ELSE revision END
+ WHERE user_id=$1 AND organization_id=$2 AND (credential_id IN (SELECT session_id FROM revoked) OR secret_ciphertext IS NOT NULL OR secret_key_id<>'')`, userID, actor.OrganizationID); err != nil {
 			return out, err
 		}
 	}

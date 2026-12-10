@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/base64"
 	"github.com/google/uuid"
 	"path/filepath"
 	"strings"
@@ -112,5 +114,34 @@ func TestStationNameOptionalTrimmedAndValidated(t *testing.T) {
 	}
 	if !ValidStationName("") || ValidStationName("\xff\xfe") || ValidStationName(" x") || ValidStationName("x ") || !ValidStationName("a b") {
 		t.Fatal("ValidStationName boundary mismatch")
+	}
+}
+
+func TestMCPCredentialEncryptionKeyOptionalAndValidated(t *testing.T) {
+	for _, key := range []string{"STATION_LISTEN_ADDR", "STATION_BOOTSTRAP_TOKEN", "STATION_LOG_LEVEL", "STATION_SESSION_TTL", "STATION_CONTRACTS_MAJOR", "STATION_IDENTITY_LISTEN_ADDR", "STATION_IDENTITY_TLS_CERT_FILE", "STATION_IDENTITY_TLS_KEY_FILE", "STATION_DESKTOP_RUNTIME_CONFIG_FILE", "STATION_NAME", "STATION_MCP_CREDENTIAL_ENCRYPTION_KEY"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("STATION_DATABASE_URL", "postgres://localhost/station")
+	t.Setenv("STATION_ID", uuid.Must(uuid.NewV7()).String())
+	if c, err := Load(); err != nil || len(c.MCPCredentialEncryptionKey) != 0 {
+		t.Fatal("unset encryption key must allow startup with empty slice", err)
+	}
+	raw := bytes.Repeat([]byte{0x42}, 32)
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	t.Setenv("STATION_MCP_CREDENTIAL_ENCRYPTION_KEY", encoded)
+	c, err := Load()
+	if err != nil || !bytes.Equal(c.MCPCredentialEncryptionKey, raw) {
+		t.Fatal("valid 32-byte base64 key rejected", err)
+	}
+	for _, bad := range []string{
+		"not-base64!!!",
+		base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 31)),
+		base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 33)),
+		base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x3f}, 32)),
+	} {
+		t.Setenv("STATION_MCP_CREDENTIAL_ENCRYPTION_KEY", bad)
+		if _, err := Load(); err == nil || strings.Contains(err.Error(), bad) {
+			t.Fatalf("invalid key %q accepted or leaked in error: %v", bad, err)
+		}
 	}
 }

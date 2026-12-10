@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -17,6 +18,10 @@ func selfMCPProbeID(path string) string {
 	return identityActionID(path, selfMCPCredentialsPath, "probe")
 }
 
+func selfMCPSecretID(path string) string {
+	return identityActionID(path, selfMCPCredentialsPath, "secret")
+}
+
 // selfMCPItemID matches exactly /identity/mcp-credentials/v1/{uuidv7}.
 func selfMCPItemID(path string) string {
 	id, ok := strings.CutPrefix(path, selfMCPCredentialsPath+"/")
@@ -27,7 +32,7 @@ func selfMCPItemID(path string) string {
 }
 
 func isSelfMCPRoute(path string) bool {
-	return path == "/identity/business-me" || path == selfMCPCredentialsPath || selfMCPRevokeID(path) != "" || selfMCPProbeID(path) != "" || selfMCPItemID(path) != ""
+	return path == "/identity/business-me" || path == selfMCPCredentialsPath || selfMCPRevokeID(path) != "" || selfMCPProbeID(path) != "" || selfMCPSecretID(path) != "" || selfMCPItemID(path) != ""
 }
 
 // emptyBody accepts only a request without a body: no Content-Length, no
@@ -37,6 +42,10 @@ func emptyBody(r *http.Request) bool {
 }
 
 func credentialFailure(w http.ResponseWriter, requestID string, err error) {
+	if errors.Is(err, identity.ErrMCPCredentialCipherUnavailable) {
+		reply(w, 503, ErrorResponse{"SERVICE_UNAVAILABLE", "MCP credential encryption is unavailable", requestID})
+		return
+	}
 	if err == identity.ErrCredentialLimit {
 		reply(w, 429, ErrorResponse{"CREDENTIAL_LIMIT", "Credential issuance limit reached", requestID})
 		return
@@ -118,6 +127,23 @@ func (s *Server) selfMCPCredentials(w http.ResponseWriter, r *http.Request, requ
 			return
 		}
 		out, err := s.Identity.ProbeMCPCredential(r.Context(), bearer(r), id)
+		if err != nil {
+			credentialFailure(w, requestID, err)
+			return
+		}
+		reply(w, 200, out)
+		return
+	}
+	if id := selfMCPSecretID(r.URL.Path); id != "" {
+		if len(r.Header.Values("Idempotency-Key")) > 0 || len(r.Header.Values("If-Match")) > 0 {
+			failure(w, requestID, identity.Invalid)
+			return
+		}
+		if err := decode(w, r, &struct{}{}, false); err != nil {
+			failure(w, requestID, err)
+			return
+		}
+		out, err := s.Identity.RevealMCPCredentialSecret(r.Context(), requestID, bearer(r), id)
 		if err != nil {
 			credentialFailure(w, requestID, err)
 			return

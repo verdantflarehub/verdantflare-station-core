@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/url"
@@ -24,6 +25,9 @@ type Config struct {
 	// (STATION_NAME). It ranks below the admin-set configuration display_name
 	// and above the "{organization} 服务器" derivation. Not a secret.
 	StationName string
+	// MCPCredentialEncryptionKey is the optional 32-byte AES-256-GCM master key
+	// decoded from standard base64 STATION_MCP_CREDENTIAL_ENCRYPTION_KEY.
+	MCPCredentialEncryptionKey []byte
 }
 
 // MaxStationNameRunes bounds both STATION_NAME and the stored display name.
@@ -95,6 +99,13 @@ func Load() (Config, error) {
 	}
 	if !ValidStationName(c.StationName) {
 		return c, errors.New("STATION_NAME must be at most 64 characters without control characters")
+	}
+	if rawKey := os.Getenv("STATION_MCP_CREDENTIAL_ENCRYPTION_KEY"); rawKey != "" {
+		decoded, err := base64.StdEncoding.DecodeString(rawKey)
+		if err != nil || len(decoded) != 32 {
+			return c, errors.New("STATION_MCP_CREDENTIAL_ENCRYPTION_KEY must be a standard base64 32-byte key")
+		}
+		c.MCPCredentialEncryptionKey = decoded
 	}
 	if c.LogLevel == "" {
 		c.LogLevel = "info"

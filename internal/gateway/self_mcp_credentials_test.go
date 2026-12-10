@@ -27,6 +27,9 @@ func TestSelfMCPCredentialHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = svc.SetMCPCredentialEncryptionKey([]byte("0123456789abcdef0123456789abcdef")); err != nil {
+		t.Fatal(err)
+	}
 	password := secret()
 	admin, err := svc.Bootstrap(ctx, "bootstrap", identity.BootstrapRequest{Username: "owner", Password: password, OrganizationName: "Test"})
 	if err != nil {

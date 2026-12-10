@@ -2,6 +2,8 @@ package identity
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -77,6 +79,27 @@ type Service struct {
 	// CoreVersion is the Core build version reported by station settings.
 	CoreVersion string
 	dummyHash   []byte
+	mcpCipher   cipher.AEAD
+}
+
+// SetMCPCredentialEncryptionKey configures the 32-byte AES-256-GCM master key
+// used to seal newly issued self_mcp secrets and reveal them to their owner.
+func (s *Service) SetMCPCredentialEncryptionKey(key []byte) error {
+	if len(key) != 32 {
+		return errors.New("mcp credential encryption key must be 32 bytes")
+	}
+	copied := make([]byte, 32)
+	copy(copied, key)
+	block, err := aes.NewCipher(copied)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	s.mcpCipher = gcm
+	return nil
 }
 
 func New(pool *pgxpool.Pool, stationID string, ttl time.Duration) (*Service, error) {
