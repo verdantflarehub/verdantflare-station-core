@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -310,6 +311,9 @@ func (s *AppCenterAdmissionSource) readWithOptions(ctx context.Context, actor id
 	var zero AppCenterAdmissionResult
 	execution, err := s.resolveWithOptions(ctx, actor, command, installed, fallbackHelm, allowIncompleteDelete)
 	if err != nil {
+		if errors.Is(err, ErrAppCenterBinding) {
+			slog.WarnContext(ctx, "appcenter binding rejected", "stage", "release_resolution", "app", command.AppID, "request_id", command.RequestID)
+		}
 		return zero, err
 	}
 	if (command.Action == "install" || command.Action == "upgrade") && execution.marketRelease {
@@ -353,6 +357,15 @@ func (s *AppCenterAdmissionSource) readWithOptions(ctx context.Context, actor id
 		case codes.Unimplemented:
 			return zero, ErrAppCenterDispatch
 		case codes.FailedPrecondition:
+			reason := status.Convert(err).Message()
+			switch reason {
+			case "Protected installation base unavailable", "Protected execution template or preparation support unavailable",
+				"Invalid installation binding", "Installed workload is missing", "Protected workload identity or ownership changed",
+				"Action requires an observed running or stopped workload", "Required workload dependencies are unavailable":
+			default:
+				reason = "other runtime precondition"
+			}
+			slog.WarnContext(ctx, "appcenter binding rejected", "stage", "runtime_inspection", "app", command.AppID, "request_id", command.RequestID, "reason", reason)
 			return zero, ErrAppCenterBinding
 		case codes.PermissionDenied:
 			return zero, identity.Denied

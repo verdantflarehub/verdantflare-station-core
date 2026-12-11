@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -155,6 +156,9 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 	if constrained != nil {
 		installed, err := validateAppCenterInstallation(ctx, tx, u, *constrained)
 		if err != nil {
+			if errors.Is(err, ErrAppCenterBinding) {
+				slog.WarnContext(ctx, "appcenter binding rejected", "stage", "installation_record", "app", c.AppID, "request_id", c.RequestID)
+			}
 			return o, err
 		}
 		if err = validateForceBasis(ctx, tx, u, *constrained, installed); err != nil {
@@ -167,9 +171,15 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 		admissionCommand.adoptExisting = c.Action == "install" && constrained.Expected.WorkloadUID != nil
 		execution, err = admission(ctx, u, admissionCommand, installed)
 		if err != nil {
+			if errors.Is(err, ErrAppCenterBinding) {
+				slog.WarnContext(ctx, "appcenter admission failed", "app", c.AppID, "request_id", c.RequestID)
+			}
 			return o, err
 		}
 		if err = validateAppCenterExecution(*constrained, execution); err != nil {
+			if errors.Is(err, ErrAppCenterBinding) {
+				slog.WarnContext(ctx, "appcenter binding rejected", "stage", "prepared_execution", "app", c.AppID, "request_id", c.RequestID)
+			}
 			return o, err
 		}
 		if c.Action == "install" || c.Action == "upgrade" {
