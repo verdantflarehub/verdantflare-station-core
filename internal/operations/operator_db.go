@@ -13,7 +13,7 @@ type OperatorDatabase interface {
 // This platform-controlled list cannot be extended by an application request.
 func isOperatorApp(id string) bool {
 	switch id {
-	case "image-sr", "image-moss", "image-face-fusion", "photocraft", "speech-indextts2", "speech-cosyvoice3", "world-mirror", "world-3dgs", "world-dlss5", "music-minimax-music3", "music-ace-step", "music-uvr5", "music-rvc", "music-yue2", "video-lipsync", "video-minimax-h3-character-swap", "video-engine-cluster":
+	case "image-sr", "image-moss", "image-face-fusion", "photocraft", "speech-indextts2", "speech-cosyvoice3", "world-mirror", "world-3dgs", "world-dlss5", "music-minimax-music3", "music-ace-step", "music-uvr5", "music-rvc", "music-yue2", "video-lipsync", "video-minimax-h3-character-swap", "video-minimax-h3-motion-transfer", "video-engine-cluster":
 		return true
 	}
 	return false
