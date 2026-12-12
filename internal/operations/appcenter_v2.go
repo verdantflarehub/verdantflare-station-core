@@ -236,7 +236,7 @@ func (s *Service) projectAppCenterViewV2(
 			in.InstalledVersion = inst.AppVersion
 			in.DesiredState = inst.DesiredState
 			if inst.State == "installed" && cand != "" {
-				if fb, ok := forceBases[inst.InstallationID]; ok && fb.usable(user.OrganizationID, s.StationID, appID, inst.InstallationID, cand) {
+				if fb, ok := forceBases[inst.InstallationID]; ok && fb.usable(user.OrganizationID, s.StationID, appID, inst.InstallationID) {
 					in.ForceUpgradeRequired = true
 				}
 			}
@@ -766,11 +766,8 @@ func (s *Service) submitProtectedV2(ctx context.Context, u identity.IdentityCont
 			return o, false, ErrAppCenterBinding
 		}
 		if requestedForce {
-			if c.AppID == forceUpgradeExcludedApp {
-				return o, false, ErrAppCenterUnsupported
-			}
 			b, fbErr := scanForceBasis(tx.QueryRow(ctx, `SELECT `+forceBasisColumns+` FROM station.app_installations i JOIN station.app_operations o ON o.operation_id=i.last_operation_id WHERE i.installation_id=$1`, installed.InstallationID))
-			if fbErr != nil || !b.usable(u.OrganizationID, s.StationID, c.AppID, installed.InstallationID, c.AppVersion) {
+			if fbErr != nil || !b.usable(u.OrganizationID, s.StationID, c.AppID, installed.InstallationID) {
 				return o, false, ErrForceBasisStale
 			}
 			basis := b.OperationID

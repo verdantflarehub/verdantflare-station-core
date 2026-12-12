@@ -14,13 +14,10 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 )
 
-// ErrForceBasisStale rejects a force upgrade whose referenced failed upgrade
-// is no longer the latest finished operation, targets another version, or was
-// already used by another force upgrade.
+// ErrForceBasisStale rejects a force upgrade whose referenced operation is no
+// longer the installation's latest finished operation or was already used by
+// another force upgrade.
 var ErrForceBasisStale = errors.New("FORCE_BASIS_STALE")
-
-// Image MCP keeps its own admission drain protocol and has no force mode.
-const forceUpgradeExcludedApp = "image-mcp"
 
 var forceInFlightCalls = regexp.MustCompile(`\b([0-9]{1,15}) in-flight calls\b`)
 
@@ -45,16 +42,22 @@ func scanForceBasis(row pgx.Row) (forceBasis, error) {
 	return b, err
 }
 
-// usable applies design 5.2 / 10.2 to one terminal operation.
-func (b forceBasis) usable(organizationID, stationID, appID, installationID, targetVersion string) bool {
+// usable applies design 1.1 (2026-12-12): any installed app may be force
+// upgraded by an administrator. The basis is only a concurrency token: the
+// installation's latest finished operation, used by at most one force upgrade.
+// Drain results, earlier upgrade failures and task counts are not conditions.
+func (b forceBasis) usable(organizationID, stationID, appID, installationID string) bool {
 	return b.OperationID != "" && b.OrganizationID == organizationID && b.StationID == stationID && b.AppID == appID &&
-		b.AppID != forceUpgradeExcludedApp && b.InstallationID == installationID && b.InstallationID != "" &&
-		b.Action == "upgrade" && b.Status == "failed" && b.ErrorCode == "CONFLICT" && strings.HasPrefix(b.ErrorMessage, "INSTALLATION_BUSY") &&
-		b.AppVersion == targetVersion && b.Latest && !b.Referenced
+		b.InstallationID == installationID && b.InstallationID != "" &&
+		(b.Status == "succeeded" || b.Status == "failed") && b.Latest && !b.Referenced
 }
 
-// inFlightCalls parses "N in-flight calls" from the Runtime failure message.
+// inFlightCalls parses "N in-flight calls" from an INSTALLATION_BUSY failure;
+// it is informational and nil for any other basis.
 func (b forceBasis) inFlightCalls() *int64 {
+	if b.Action != "upgrade" || b.Status != "failed" || !strings.HasPrefix(b.ErrorMessage, "INSTALLATION_BUSY") {
+		return nil
+	}
 	m := forceInFlightCalls.FindStringSubmatch(b.ErrorMessage)
 	if m == nil {
 		return nil
@@ -75,9 +78,6 @@ func validateForceBasis(ctx context.Context, tx pgx.Tx, actor identity.IdentityC
 	if in.Command.Action != "upgrade" || installed == nil {
 		return identity.Invalid
 	}
-	if in.Command.AppID == forceUpgradeExcludedApp {
-		return ErrAppCenterUnsupported
-	}
 	b, err := scanForceBasis(tx.QueryRow(ctx, `SELECT `+forceBasisColumns+` FROM station.app_operations o
  LEFT JOIN station.app_installations i ON i.installation_id=o.installation_id WHERE o.operation_id=$1`, *in.Expected.ForceBasisOperationID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -91,7 +91,7 @@ func validateForceBasis(ctx context.Context, tx pgx.Tx, actor identity.IdentityC
 
 func checkForceBasis(b forceBasis, actor identity.IdentityContext, in AppCenterCommand, installed *Installation) error {
 	if in.Expected.ForceBasisOperationID == nil || b.OperationID != *in.Expected.ForceBasisOperationID ||
-		!b.usable(actor.OrganizationID, in.Command.StationID, in.Command.AppID, installed.InstallationID, in.Command.AppVersion) {
+		!b.usable(actor.OrganizationID, in.Command.StationID, in.Command.AppID, installed.InstallationID) {
 		return ErrForceBasisStale
 	}
 	return nil
@@ -102,12 +102,12 @@ func forceBasisConflict(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "app_operations_force_basis"
 }
 
-// readForceBases returns the last bound operation of every installed
-// installation in scope whose last operation is a failed upgrade.
+// readForceBases returns the last bound finished operation of every installed
+// installation in scope.
 func readForceBases(ctx context.Context, tx pgx.Tx, stationID, organizationID string) (map[string]forceBasis, error) {
 	rows, err := tx.Query(ctx, `SELECT `+forceBasisColumns+` FROM station.app_installations i
  JOIN station.app_operations o ON o.operation_id=i.last_operation_id
- WHERE i.station_id=$1 AND i.organization_id=$2 AND i.state='installed' AND o.action='upgrade' AND o.status='failed'
+ WHERE i.station_id=$1 AND i.organization_id=$2 AND i.state='installed' AND o.status IN ('succeeded','failed')
  ORDER BY i.installation_id LIMIT 1001`, stationID, organizationID)
 	if err != nil {
 		return nil, err
@@ -128,10 +128,9 @@ func readForceBases(ctx context.Context, tx pgx.Tx, stationID, organizationID st
 }
 
 // projectForceUpgrade appends a force_upgrade candidate mirroring the enabled
-// upgrade candidate when the installation's latest finished operation is a
-// usable INSTALLATION_BUSY failure for the same target version.
+// upgrade candidate of any installed app whose latest operation has finished.
 func projectForceUpgrade(actor identity.IdentityContext, fact *appcenter.Fact, bases map[string]forceBasis, upgradeSchema int) {
-	if fact == nil || fact.Installation == nil || fact.Installation.State != "installed" || fact.AppID == forceUpgradeExcludedApp || upgradeSchema != 2 {
+	if fact == nil || fact.Installation == nil || fact.Installation.State != "installed" || upgradeSchema != 2 {
 		return
 	}
 	b, ok := bases[fact.Installation.InstallationID]
@@ -147,7 +146,7 @@ func projectForceUpgrade(actor identity.IdentityContext, fact *appcenter.Fact, b
 		if c.Kind != "upgrade" || !c.Enabled || c.ReleaseDigest == nil {
 			continue
 		}
-		if !b.usable(actor.OrganizationID, actor.StationID, fact.AppID, fact.Installation.InstallationID, c.AppVersion) {
+		if !b.usable(actor.OrganizationID, actor.StationID, fact.AppID, fact.Installation.InstallationID) {
 			return
 		}
 		at := b.FinishedAt.UTC()

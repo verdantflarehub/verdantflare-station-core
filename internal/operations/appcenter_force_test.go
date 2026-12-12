@@ -34,7 +34,7 @@ func forceFixture() (identity.IdentityContext, appcenter.Fact, forceBasis) {
 }
 
 func TestForceUpgradeCandidateProjection(t *testing.T) {
-	for _, variant := range []string{"eligible", "no-count", "image-mcp", "referenced", "other-version", "not-latest", "succeeded", "other-error", "other-message",
+	for _, variant := range []string{"eligible", "no-count", "image-mcp", "succeeded", "other-error", "other-version", "referenced", "not-latest", "recovery-required",
 		"other-installation", "other-org", "recovery-schema", "upgrade-disabled", "no-upgrade", "no-basis"} {
 		t.Run(variant, func(t *testing.T) {
 			actor, fact, basis := forceFixture()
@@ -48,18 +48,23 @@ func TestForceUpgradeCandidateProjection(t *testing.T) {
 				want = true
 			case "image-mcp":
 				fact.AppID, basis.AppID = "image-mcp", "image-mcp"
-			case "referenced":
-				basis.Referenced = true
+				want = true
+			case "succeeded":
+				// Any finished latest operation is a usable basis; no earlier failure is required.
+				basis.Action, basis.Status, basis.ErrorCode, basis.ErrorMessage = "install", "succeeded", "", ""
+				want = true
+			case "other-error":
+				basis.ErrorCode, basis.ErrorMessage = "SERVICE_UNAVAILABLE", "Helm execution failed"
+				want = true
 			case "other-version":
 				basis.AppVersion = "0.5.23"
+				want = true
+			case "referenced":
+				basis.Referenced = true
 			case "not-latest":
 				basis.Latest = false
-			case "succeeded":
-				basis.Status = "succeeded"
-			case "other-error":
-				basis.ErrorCode = "SERVICE_UNAVAILABLE"
-			case "other-message":
-				basis.ErrorMessage = "FORCE_IN_PROCESS: 1 in-process calls"
+			case "recovery-required":
+				basis.Status = "recovery_required"
 			case "other-installation":
 				basis.InstallationID = uuid.Must(uuid.NewV7()).String()
 			case "other-org":
@@ -91,11 +96,12 @@ func TestForceUpgradeCandidateProjection(t *testing.T) {
 				c.ForceBasisOperationID == nil || *c.ForceBasisOperationID != basis.OperationID || c.FailedAt == nil || !c.FailedAt.Equal(basis.FinishedAt) || c.FailedAt.Location() != time.UTC {
 				t.Fatalf("force candidate lost binding: %+v", c)
 			}
-			if variant == "eligible" && (c.InFlightCalls == nil || *c.InFlightCalls != 2) {
+			busy := variant == "eligible" || variant == "image-mcp" || variant == "other-version"
+			if busy && (c.InFlightCalls == nil || *c.InFlightCalls != 2) {
 				t.Fatal("in-flight count not parsed", c.InFlightCalls)
 			}
-			if variant == "no-count" && c.InFlightCalls != nil {
-				t.Fatal("unparsable count must be null", *c.InFlightCalls)
+			if !busy && c.InFlightCalls != nil {
+				t.Fatal("count must be null without an INSTALLATION_BUSY basis", *c.InFlightCalls)
 			}
 			// Idempotent: a second projection never duplicates the candidate.
 			projectForceUpgrade(actor, &fact, bases, schema)
@@ -115,7 +121,7 @@ func TestForceUpgradeCandidateProjection(t *testing.T) {
 				_, hasAt := item["failedAt"]
 				count, hasCount := item["inFlightCalls"]
 				if item["kind"] == "force_upgrade" {
-					if !hasBasis || !hasAt || !hasCount || (variant == "no-count" && count != nil) {
+					if !hasBasis || !hasAt || !hasCount || (!busy && count != nil) {
 						t.Fatal("force fields not serialized", string(raw))
 					}
 				} else if hasBasis || hasAt || hasCount {
@@ -138,12 +144,19 @@ func forceCommand(actor identity.IdentityContext, basis forceBasis) (AppCenterCo
 }
 
 func TestForceUpgradeCommandValidation(t *testing.T) {
-	for _, variant := range []string{"accepted", "other-operation", "other-org", "other-station", "other-app", "other-installation", "not-upgrade", "succeeded",
-		"other-error", "other-message", "other-version", "not-latest", "referenced", "image-mcp"} {
+	for _, variant := range []string{"accepted", "accepted-succeeded", "accepted-other-action", "accepted-image-mcp", "other-operation", "other-org", "other-station",
+		"other-app", "other-installation", "running", "recovery-required", "not-latest", "referenced"} {
 		t.Run(variant, func(t *testing.T) {
 			actor, _, basis := forceFixture()
 			in, installed := forceCommand(actor, basis)
 			switch variant {
+			case "accepted-succeeded":
+				basis.Status, basis.ErrorCode, basis.ErrorMessage = "succeeded", "", ""
+			case "accepted-other-action":
+				basis.Action, basis.Status, basis.ErrorCode, basis.ErrorMessage = "restart", "succeeded", "", ""
+			case "accepted-image-mcp":
+				basis.AppID = "image-mcp"
+				in.Command.AppID, installed.AppID = "image-mcp", "image-mcp"
 			case "other-operation":
 				basis.OperationID = uuid.Must(uuid.NewV7()).String()
 			case "other-org":
@@ -154,26 +167,17 @@ func TestForceUpgradeCommandValidation(t *testing.T) {
 				basis.AppID = "video-mcp"
 			case "other-installation":
 				basis.InstallationID = uuid.Must(uuid.NewV7()).String()
-			case "not-upgrade":
-				basis.Action = "restart"
-			case "succeeded":
-				basis.Status, basis.ErrorCode, basis.ErrorMessage = "succeeded", "", ""
-			case "other-error":
-				basis.ErrorCode = "INTERNAL"
-			case "other-message":
-				basis.ErrorMessage = "Runtime rejected the command"
-			case "other-version":
-				basis.AppVersion = "0.5.23"
+			case "running":
+				basis.Status = "running"
+			case "recovery-required":
+				basis.Status = "recovery_required"
 			case "not-latest":
 				basis.Latest = false
 			case "referenced":
 				basis.Referenced = true
-			case "image-mcp":
-				basis.AppID = "image-mcp"
-				in.Command.AppID, installed.AppID = "image-mcp", "image-mcp"
 			}
 			err := checkForceBasis(basis, actor, in, installed)
-			if variant == "accepted" {
+			if strings.HasPrefix(variant, "accepted") {
 				if err != nil {
 					t.Fatal(err)
 				}
