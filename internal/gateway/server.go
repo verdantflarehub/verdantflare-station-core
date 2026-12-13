@@ -334,6 +334,11 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	if isModelEvict {
 		routes[r.URL.Path] = "POST"
 	}
+	for _, prefix := range []string{"/internal/v1", "/api/v1"} {
+		if method, ok := gpuLeaseRoutes(prefix)[r.URL.Path]; ok {
+			routes[r.URL.Path] = method
+		}
+	}
 	if strings.HasPrefix(r.URL.Path, "/app-operations/") || r.URL.Path == "/catalog/apps" || strings.HasPrefix(r.URL.Path, "/catalog/apps/") {
 		routes[r.URL.Path] = "GET"
 	}
@@ -387,6 +392,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	if isModelEvict && evictPrefix == "/internal/v1/resources/models/" {
 		s.internalResourcesEvictModel(w, r, requestID, evictSHA)
+		return
+	}
+	if action, ok := gpuLeaseAction(route, "/internal/v1"); ok {
+		s.internalResourcesGPULeases(w, r, ctx, requestID, action)
 		return
 	}
 	switch route {
@@ -646,6 +655,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	if route == "/api/v1/resources/gpu-residency/force-drain" {
 		s.resourcesForceDrainGPUResidency(w, r, requestID, user)
+		return
+	}
+	if action, ok := gpuLeaseAction(route, "/api/v1"); ok {
+		s.resourcesGPULeases(w, r, ctx, requestID, action, user)
 		return
 	}
 	if isModelEvict && evictPrefix == "/api/v1/resources/models/" {
