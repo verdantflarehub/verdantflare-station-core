@@ -156,7 +156,14 @@ func (s *Server) serveGPULeases(
 	}
 	switch resp.StatusCode {
 	case 200:
-		reply(w, 200, map[string]any{"result": json.RawMessage(raw), "viewer_can_manage": canManage, "request_id": requestID})
+		out := map[string]any{"result": json.RawMessage(raw), "viewer_can_manage": canManage, "request_id": requestID}
+		if ids := gpuLeaseRequesters(raw); len(ids) > 0 && s.Identity != nil {
+			// Display names are best effort: a lookup failure must not hide the leases.
+			if names, nerr := s.Identity.OrgUsernames(qCtx, orgID, ids); nerr == nil && len(names) > 0 {
+				out["user_names"] = names
+			}
+		}
+		reply(w, 200, out)
 	case 400, 403, 404, 409:
 		var e struct {
 			Error struct {
@@ -224,4 +231,33 @@ func gpuLeaseRuntimeCall(action string, in gpuLeaseInput, actor string) (method,
 		return http.MethodPost, leases + in.LeaseID + "/terminate", map[string]any{"actor_user_id": actor, "reason": in.Reason}, leaseOK
 	}
 	return "", "", nil, false
+}
+
+// gpuLeaseRequesters collects the distinct requested_by user IDs in a Runtime reply.
+func gpuLeaseRequesters(raw []byte) []string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	var walk func(any)
+	walk = func(n any) {
+		switch t := n.(type) {
+		case map[string]any:
+			for k, c := range t {
+				if id, ok := c.(string); ok && k == "requested_by" && validUUID(id) && !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+				walk(c)
+			}
+		case []any:
+			for _, c := range t {
+				walk(c)
+			}
+		}
+	}
+	walk(v)
+	return out
 }

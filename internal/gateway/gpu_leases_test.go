@@ -170,3 +170,12 @@ func TestResourcesGPULeasesRBACForwardingAndErrors(t *testing.T) {
 		t.Fatal("unknown action must not succeed")
 	}
 }
+
+func TestGPULeaseRequestersCollectsDistinctIDs(t *testing.T) {
+	const a, b = "01900000-0000-7000-8000-000000000002", "01900000-0000-7000-8000-000000000003"
+	raw := []byte(`{"holds":[{"requested_by":"` + a + `"},{"requested_by":"` + a + `"},{"requested_by":"` + b + `"},{"requested_by":"not-a-uuid"}],"hold":{"requested_by":""}}`)
+	got := gpuLeaseRequesters(raw)
+	if len(got) != 2 {
+		t.Fatalf("requesters = %v, want two distinct IDs", got)
+	}
+}
