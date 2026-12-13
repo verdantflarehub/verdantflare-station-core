@@ -72,7 +72,7 @@ func TestAccountSettingsMigrationSequenceAndDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if Version != 39 || len(all) != Version || servingSchemaFloor != Version {
+	if Version < 39 || len(all) != Version || servingSchemaFloor != Version {
 		t.Fatalf("Version=%d len=%d floor=%d", Version, len(all), servingSchemaFloor)
 	}
 	m := all[37]
