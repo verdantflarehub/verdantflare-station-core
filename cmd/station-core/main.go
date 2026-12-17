@@ -443,6 +443,13 @@ func run() int {
 				return 1
 			}
 		}
+		if c.SiteOAuthFile != "" {
+			handler, err = gateway.OpenSiteService(ctx, service, c.SiteOAuthFile, handler)
+			if err != nil {
+				logger.Error("site_oauth_configuration_invalid")
+				return 1
+			}
+		}
 		identityServer = &http.Server{Addr: c.IdentityListen, Handler: handler,
 			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}},
 			ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,

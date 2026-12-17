@@ -20,7 +20,7 @@ type Config struct {
 	DatabaseURL, StationID, Listen, BootstrapToken, LogLevel string
 	SessionTTL                                               time.Duration
 	IdentityListen, IdentityCertFile, IdentityKeyFile        string
-	DesktopRuntimeFile                                       string
+	DesktopRuntimeFile, SiteOAuthFile                        string
 	// StationName is the optional operator-provided display name fallback
 	// (STATION_NAME). It ranks below the admin-set configuration display_name
 	// and above the "{organization} 服务器" derivation. Not a secret.
@@ -52,6 +52,7 @@ func Load() (Config, error) {
 	c.IdentityListen = os.Getenv("STATION_IDENTITY_LISTEN_ADDR")
 	c.IdentityCertFile = os.Getenv("STATION_IDENTITY_TLS_CERT_FILE")
 	c.IdentityKeyFile = os.Getenv("STATION_IDENTITY_TLS_KEY_FILE")
+	c.SiteOAuthFile = os.Getenv("STATION_MCP_OAUTH_CONFIG_FILE")
 	c.DesktopRuntimeFile = os.Getenv("STATION_DESKTOP_RUNTIME_CONFIG_FILE")
 	c.StationName = strings.TrimSpace(os.Getenv("STATION_NAME"))
 	u, e := url.Parse(c.DatabaseURL)
@@ -81,6 +82,9 @@ func Load() (Config, error) {
 			!filepath.IsAbs(c.IdentityCertFile) || !filepath.IsAbs(c.IdentityKeyFile) || c.IdentityCertFile == c.IdentityKeyFile {
 			return c, errors.New("identity listener requires a distinct explicit address and absolute TLS certificate/key references")
 		}
+	}
+	if c.SiteOAuthFile != "" && (c.IdentityListen == "" || !filepath.IsAbs(c.SiteOAuthFile)) {
+		return c, errors.New("single-site OAuth requires the identity TLS listener and an absolute configuration reference")
 	}
 	if c.DesktopRuntimeFile != "" && (c.IdentityListen == "" || !filepath.IsAbs(c.DesktopRuntimeFile)) {
 		return c, errors.New("desktop runtime requires the identity TLS listener and an absolute configuration reference")
