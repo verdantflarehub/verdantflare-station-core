@@ -298,14 +298,8 @@ func (s *Service) CreateMCPCredential(ctx context.Context, requestID, token, key
 	if s.mcpCipher == nil {
 		return out, ErrMCPCredentialCipherUnavailable
 	}
-	var active, recent int
-	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.deleted_at IS NULL AND se.revoked_at IS NULL AND se.expires_at>now()), count(*) FILTER (WHERE c.created_at>now()-interval '24 hours')
- FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id WHERE c.user_id=$1 AND c.organization_id=$2`, actor.UserID, actor.OrganizationID).Scan(&active, &recent)
-	if err != nil {
+	if err = checkCredentialCapacity(ctx, tx, actor); err != nil {
 		return out, err
-	}
-	if active >= maxActiveMCPCredentials || recent >= maxDailyMCPCredentials {
-		return out, ErrCredentialLimit
 	}
 	credentialID, err := newID()
 	if err != nil {
@@ -584,4 +578,18 @@ func (s *Service) ProbeMCPCredential(ctx context.Context, token, id string) (MCP
 	}
 	out = MCPCredentialProbe{OK: true, Status: "active", CredentialID: id, ExpiresAt: expires.UTC()}
 	return out, tx.Commit(ctx)
+}
+
+// Call while holding ownerLock to serialize both credential kinds.
+func checkCredentialCapacity(ctx context.Context, tx pgx.Tx, actor IdentityContext) error {
+	var active, recent int
+	err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM station.mcp_oauth_grants WHERE user_id=$1 AND organization_id=$2 AND revoked_at IS NULL AND valid_until>now()) + count(*) FILTER (WHERE c.deleted_at IS NULL AND se.revoked_at IS NULL AND se.expires_at>now()), count(*) FILTER (WHERE c.created_at>now()-interval '24 hours')
+ FROM station.self_mcp_credentials c JOIN station.sessions se ON se.session_id=c.credential_id WHERE c.user_id=$1 AND c.organization_id=$2`, actor.UserID, actor.OrganizationID).Scan(&active, &recent)
+	if err != nil {
+		return err
+	}
+	if active >= maxActiveMCPCredentials || recent >= maxDailyMCPCredentials {
+		return ErrCredentialLimit
+	}
+	return nil
 }

@@ -1,0 +1,34 @@
+name: Isolated MCP OAuth verification
+on:
+  push:
+    branches: [verify/studio-oauth-1217]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go build -trimpath -o out/core ./cmd/station-core
+      - run: go test -trimpath -ldflags="-s -w" -c -o out/identity.test ./internal/identity
+      - run: go test -trimpath -ldflags="-s -w" -c -o out/gateway.test ./internal/gateway
+      - run: go test -trimpath -ldflags="-s -w" -c -o out/migrations.test ./migrations
+      - name: Package isolated test binaries
+        run: |
+          tar -C out -czf verification.tar.gz .
+          sha256sum verification.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oauth-linux-amd64
+          path: verification.tar.gz
+          retention-days: 2
+          if-no-files-found: error
