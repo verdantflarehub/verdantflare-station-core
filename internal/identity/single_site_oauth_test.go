@@ -104,6 +104,70 @@ func TestSiteOAuth(t *testing.T) {
 		}
 	}
 	q := url.Values{"client_id": {client}, "state": {"opaque-state"}, "response_type": {"code"}, "redirect_uri": {redirect}, "resource": {r}, "code_challenge": {request.Challenge}, "code_challenge_method": {"S256"}}
+	t.Run("shared capacity and independent revocation", func(t *testing.T) {
+		must(svc.SetMCPCredentialEncryptionKey(digestOAuth(uuid.NewString())))
+		create := func() (MCPCredentialCreation, error) {
+			return svc.CreateMCPCredential(ctx, id(), session.AccessToken, uuid.NewString(), MCPCredentialRequest{"Manual", nil, 30})
+		}
+		legacy, e := create()
+		must(e)
+		var devices []OAuthTokens
+		for i := 0; i < maxActiveMCPCredentials-2; i++ {
+			devices = append(devices, exchange(issue()))
+		}
+		last := issue()
+		start := make(chan struct{})
+		manualDone := make(chan error, 1)
+		var extra MCPCredentialCreation
+		go func() { <-start; var err error; extra, err = create(); manualDone <- err }()
+		close(start)
+		grant, oauthErr := replica.Exchange(ctx, last)
+		manualErr := <-manualDone
+		switch {
+		case oauthErr == nil && errors.Is(manualErr, ErrCredentialLimit):
+			devices = append(devices, grant)
+		case manualErr == nil && errors.Is(oauthErr, ErrCredentialLimit):
+		default:
+			t.Fatal("last slot must have exactly one winner", manualErr, oauthErr)
+		}
+		bound, e := o.BeginConsent(ctx, q)
+		must(e)
+		details, e := o.Confirm(ctx, bound, session.AccessToken)
+		must(e)
+		if !details.Full {
+			t.Fatal("full capacity not visible before consent")
+		}
+		if _, e = o.Decide(ctx, bound, session.AccessToken, details.Proof, "allow"); !errors.Is(e, ErrCredentialLimit) {
+			t.Fatal("full capacity allowed authorization", e)
+		}
+		refused(issue(), ErrCredentialLimit)
+		if _, e = create(); !errors.Is(e, ErrCredentialLimit) {
+			t.Fatal("manual issue passed full capacity", e)
+		}
+		devices[0] = exchange(refresh(devices[0]))
+		must(o.Revoke(ctx, client, devices[1].RefreshToken))
+		denied(devices[1])
+		if _, e = svc.BusinessMe(ctx, id(), legacy.Secret); e != nil {
+			t.Fatal("revoking OAuth revoked manual authentication", e)
+		}
+		if _, e = o.Introspect(ctx, devices[0].AccessToken, r); e != nil {
+			t.Fatal("revoking one device affected another", e)
+		}
+		replacement, e := create()
+		must(e)
+		for _, v := range []MCPCredentialCreation{legacy, extra, replacement} {
+			if v.Created {
+				_, e = svc.RevokeMCPCredential(ctx, id(), session.AccessToken, v.Credential.ID, 1)
+				must(e)
+			}
+		}
+		if _, e = o.Introspect(ctx, devices[0].AccessToken, r); e != nil {
+			t.Fatal("manual revocation affected OAuth", e)
+		}
+		for _, device := range devices {
+			must(o.Revoke(ctx, client, device.RefreshToken))
+		}
+	})
 	q.Add("state", "duplicate")
 	if _, e := o.BeginConsent(ctx, q); e != Invalid {
 		t.Fatal("duplicate state", e)
