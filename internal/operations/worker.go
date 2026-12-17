@@ -75,7 +75,7 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 		progress = timeoutFailureProgress(in.OperationId, currentPhase)
 		isTimeout = true
 	} else {
-		if err := s.prepareOperatorDatabase(ctx, in.AppId, in.Action, false); err != nil {
+		if err := s.provisionGranted(ctx, tx, in.InstallationId, in.AppId, in.Action); err != nil {
 			return postponeDispatch(ctx, tx, in.OperationId, err)
 		}
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -112,13 +112,6 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	if progress == nil || progress.OperationId != in.OperationId || !validProgress(progress) {
 		return true, errors.New("invalid runtime progress")
 	}
-	// Purge only after Runtime confirms workload removal, never while an
-	// unsuccessful uninstall could leave a live workload using the schema.
-	if progress.Status == "succeeded" && in.Action == "delete" && purgeData {
-		if err := s.prepareOperatorDatabase(ctx, in.AppId, in.Action, true); err != nil {
-			return postponeDispatch(ctx, tx, in.OperationId, err)
-		}
-	}
 	nextDownloadProgressAt := downloadProgressAt
 	if progress.Status == "running" && progress.Phase == "downloading" {
 		if currentPhase != "downloading" || progress.DownloadedBytes > prevDownloaded || nextDownloadProgressAt == nil {
@@ -139,6 +132,11 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 	if tag.RowsAffected() == 0 {
 		// Operation already finalized or deadline elapsed before commit; drop late progress.
 		return true, tx.Commit(ctx)
+	}
+	if progress.Status == "succeeded" && (in.Action == "delete" || in.Action == "remove") && in.InstallationId != "" {
+		if err = s.revokeRemoved(ctx, tx, in.InstallationId, in.OperationId, in.AppId, purgeData); err != nil {
+			return true, err
+		}
 	}
 	if err = recordInstallationProgress(ctx, tx, in.OperationId, in.Action, progress.Status); err != nil {
 		return true, err

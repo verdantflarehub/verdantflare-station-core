@@ -494,6 +494,7 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 	}
 
 	op, replayed, err := s.submitProtectedV2(ctx, user, Command{
+		databaseAccess: req.Options != nil && req.Options.DatabaseAccess,
 		PurgeData:      requestedPurge,
 		RequestID:      req.RequestID,
 		IdempotencyKey: req.IdempotencyKey,
@@ -862,6 +863,16 @@ func (s *Service) submitProtectedV2(ctx context.Context, u identity.IdentityCont
 	}
 	if err = bindInstallationOperation(ctx, tx, installationID, oid.String(), c.Action); err != nil {
 		return o, false, appcenter.ErrUnavailable
+	}
+	if (c.Action == "install" || c.Action == "upgrade") && s.databaseRequested(c.AppID, c.AppVersion) {
+		if !c.databaseAccess {
+			var granted bool
+			if err = tx.QueryRow(ctx, hasGrantSQL, installationID).Scan(&granted); err != nil || !granted {
+				return o, false, identity.Denied
+			}
+		} else if err = saveDatabaseGrant(ctx, tx, installationID, u.UserID); err != nil {
+			return o, false, err
+		}
 	}
 	if err = bindAppCenterInput(ctx, tx, oid.String(), preparedCmd, execution); err != nil {
 		return o, false, appcenter.ErrUnavailable

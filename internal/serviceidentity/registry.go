@@ -51,7 +51,7 @@ func allowedRoute(target string, r Route) bool {
 	}
 	switch r.Path {
 	case SiteOAuthRoot + "capabilities", SiteOAuthRoot + "register", SiteOAuthRoot + "requests", SiteOAuthRoot + "confirmation", SiteOAuthRoot + "decision",
-		SiteOAuthRoot + "token", SiteOAuthRoot + "revoke", SiteOAuthRoot + "introspect", SiteOAuthRoot + "grants", SiteOAuthRoot + "disconnect", SiteOAuthRoot + "used":
+		SiteOAuthRoot + "token", SiteOAuthRoot + "revoke", SiteOAuthRoot + "database-repair", SiteOAuthRoot + "introspect", SiteOAuthRoot + "grants", SiteOAuthRoot + "disconnect", SiteOAuthRoot + "used":
 		return true
 	case "/internal/identity/desktop-oauth/v1/register", "/internal/identity/desktop-oauth/v1/authorize",
 		"/internal/identity/desktop-oauth/v1/decision", "/internal/identity/desktop-oauth/v1/token", "/internal/identity/desktop-oauth/v1/revoke",

@@ -29,6 +29,7 @@ type Helm struct {
 	ValuesSource     string `json:"values_source"`
 }
 type Entry struct {
+	DatabaseTasks  bool     `json:"databaseTasks,omitempty"`
 	AppID          string   `json:"app_id"`
 	DisplayName    string   `json:"display_name"`
 	GroupID        string   `json:"group_id"`

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,6 +14,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/releasebinding"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -35,6 +35,7 @@ func (e *ErrOperationInProgress) Is(target error) bool {
 }
 
 type Command struct {
+	databaseAccess      bool
 	PurgeData           bool   `json:"purge_data,omitempty"`
 	ExpectedWorkloadUID string `json:"expected_workload_uid,omitempty"`
 	RequestID           string `json:"request_id"`

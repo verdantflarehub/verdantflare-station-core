@@ -269,6 +269,8 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		"/appcenter/v1/facts":                              "GET",
 		"/appcenter/v1/commands":                           "POST",
 		"/appcenter/v1/operations":                         "GET",
+		"/appcenter/v2/database-access":                    "GET",
+		"/appcenter/v2/database-repair":                    "POST",
 		"/appcenter/v2/view":                               "GET",
 		"/appcenter/v2/events":                             "GET",
 		"/appcenter/v2/refresh":                            "POST",
@@ -543,7 +545,11 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	var user identity.IdentityContext
 	var err error
-	if isAppCenterReadRoute(route) {
+	if route == "/appcenter/v2/database-repair" {
+		// Same native or MCP identity as the existing business APIs. The installation
+		// lookup below is scoped to the authenticated organization and this station.
+		user, err = s.Identity.BusinessMe(ctx, requestID, bearer(r))
+	} else if isAppCenterReadRoute(route) {
 		// Read-only AppCenter routes admit same-organization native members;
 		// lifecycle commands keep the administrator-only Me contract below.
 		user, err = s.Identity.AppReader(ctx, requestID, bearer(r))
@@ -577,6 +583,24 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	if route == "/appcenter/v1/operations" {
 		s.serveAppCenterOperations(w, r, ctx, requestID, user)
+		return
+	}
+	if route == "/appcenter/v2/database-access" || route == "/appcenter/v2/database-repair" {
+		w.Header().Set("Cache-Control", "no-store")
+		if s.Operations == nil || (r.Method == http.MethodGet && !identity.CanReadAppCenter(user)) {
+			failure(w, requestID, identity.Denied)
+			return
+		}
+		if r.Method == http.MethodGet {
+			rows, err := s.Operations.DatabaseAccessList(ctx, user)
+			if err != nil {
+				reply(w, 503, map[string]string{"code": "DATABASE_ACCESS_UNAVAILABLE"})
+				return
+			}
+			reply(w, 200, rows)
+			return
+		}
+		s.repairDatabase(w, r, ctx, user)
 		return
 	}
 	if route == "/appcenter/v2/view" {
@@ -729,7 +753,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 // isAppCenterReadRoute lists the read-only AppCenter routes that native members
 // may call. Command, refresh and legacy management routes are intentionally absent.
 func isAppCenterReadRoute(route string) bool {
-	return route == "/appcenter/v1/facts" || route == "/appcenter/v2/view" || route == "/appcenter/v2/events"
+	return route == "/appcenter/v2/database-access" || route == "/appcenter/v1/facts" || route == "/appcenter/v2/view" || route == "/appcenter/v2/events"
 }
 
 // appCenterHandlerContext exempts the long-lived v2 SSE stream from the 10s

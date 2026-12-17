@@ -212,8 +212,9 @@ type ProgressEventV2 struct {
 }
 
 type CommandOptionsV2 struct {
-	PurgeData *bool `json:"purgeData,omitempty"`
-	Force     *bool `json:"force,omitempty"`
+	DatabaseAccess bool  `json:"databaseAccess,omitempty"`
+	PurgeData      *bool `json:"purgeData,omitempty"`
+	Force          *bool `json:"force,omitempty"`
 }
 
 type CommandRequestV2 struct {

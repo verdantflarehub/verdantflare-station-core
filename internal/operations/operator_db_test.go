@@ -91,7 +91,7 @@ func TestOperatorDatabaseLifecycle(t *testing.T) {
 		}
 	}
 	d.sql = nil
-	if err := s.prepareOperatorDatabase(ctx, "other", "install", false); err != nil || len(d.sql) != 0 {
+	if s.databaseRequested("other", "1.0.0") || len(d.sql) != 0 {
 		t.Fatal("non operator affected")
 	}
 	d.failure = true

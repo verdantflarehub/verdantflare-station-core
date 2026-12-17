@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"net/http"
@@ -41,8 +43,50 @@ func (p *Provisioner) Provision(ctx context.Context, appID string) error {
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	return p.Secrets.UpsertSecret(ctx, p.Namespace, writer.name, writer.data)
+	if err = p.Secrets.UpsertSecret(ctx, p.Namespace, writer.name, writer.data); err != nil {
+		return err
+	}
+	return p.verifyAccess(ctx, writer.data)
 }
+
+// Connect as the application. Roll back the probe even when verification succeeds.
+func (p *Provisioner) verifyAccess(ctx context.Context, data map[string]string) error {
+	cfg := p.Pool.Config().ConnConfig.Copy()
+	cfg.User = data["PGUSER"]
+	cfg.Password = data["PGPASSWORD"]
+	cfg.Database = data["PGDATABASE"]
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return errors.New("application database login failed")
+	}
+	defer conn.Close(context.Background())
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return errors.New("database probe unavailable")
+	}
+	defer tx.Rollback(context.Background())
+	table := pgx.Identifier{data["PGSCHEMA"], "probe_" + uuid.NewString()}.Sanitize()
+	if _, err = tx.Exec(ctx, "CREATE TABLE "+table+" (v int)"); err != nil {
+		return errors.New("application schema create denied")
+	}
+	if _, err = tx.Exec(ctx, "INSERT INTO "+table+" VALUES (1)"); err != nil {
+		return errors.New("application database write denied")
+	}
+	var v int
+	if err = tx.QueryRow(ctx, "SELECT v FROM "+table).Scan(&v); err != nil || v != 1 {
+		return errors.New("application database read failed")
+	}
+	return nil
+}
+
+// RevokeInTx commits the SQL role changes with the installation and its grant.
+func (p *Provisioner) RevokeInTx(ctx context.Context, tx pgx.Tx, appID string, purge bool) error {
+	if p == nil || p.Secrets == nil {
+		return errors.New("operator database unavailable")
+	}
+	return Revoke(ctx, tx, p.Secrets, p.Namespace, appID, purge)
+}
+
 func (p *Provisioner) Revoke(ctx context.Context, appID string, purge bool) error {
 	if p == nil || p.Pool == nil || p.Secrets == nil {
 		return errors.New("operator database unavailable")

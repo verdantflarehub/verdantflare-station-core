@@ -444,7 +444,7 @@ func run() int {
 			}
 		}
 		if c.SiteOAuthFile != "" {
-			handler, err = gateway.OpenSiteService(ctx, service, c.SiteOAuthFile, handler)
+			handler, err = gateway.OpenSiteService(ctx, service, c.SiteOAuthFile, handler, ops)
 			if err != nil {
 				logger.Error("site_oauth_configuration_invalid")
 				return 1

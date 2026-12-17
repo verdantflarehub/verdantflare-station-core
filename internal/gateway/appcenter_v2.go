@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/operations"
 	"io"
 	"mime"
 	"net/http"
@@ -170,4 +171,21 @@ func (s *Server) serveAppCenterV2Command(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	reply(w, http.StatusAccepted, accepted)
+}
+
+func (s *Server) repairDatabase(w http.ResponseWriter, r *http.Request, ctx context.Context, user identity.IdentityContext) {
+	var input struct {
+		AppID string `json:"appId"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || dec.Decode(&struct{}{}) != io.EOF || input.AppID == "" {
+		reply(w, 400, map[string]string{"code": "INVALID_APP"})
+		return
+	}
+	if err := s.Operations.RepairDatabase(ctx, user, input.AppID); err != nil {
+		reply(w, 409, map[string]string{"code": "DATABASE_REPAIR_FAILED", "message": operations.DatabaseFailure(err)})
+		return
+	}
+	reply(w, 200, map[string]string{"appId": input.AppID, "status": "verified"})
 }
