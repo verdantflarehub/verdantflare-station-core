@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/verdantflarehub/verdantflare-station-core/internal/strictjson"
 )
@@ -72,13 +74,45 @@ func (o *SiteOAuth) reserveRegistration(ctx context.Context, sourceKey string) e
 	return tx.Commit(ctx)
 }
 
+// Display hints are untrusted. Do not persist, fetch or reflect them.
+func parseNativeMetadata(raw []byte) (NativeMetadata, error) {
+	var wire struct {
+		NativeMetadata
+		ClientURI       *string   `json:"client_uri,omitempty"`
+		LogoURI         *string   `json:"logo_uri,omitempty"`
+		PolicyURI       *string   `json:"policy_uri,omitempty"`
+		TOSURI          *string   `json:"tos_uri,omitempty"`
+		SoftwareID      *string   `json:"software_id,omitempty"`
+		SoftwareVersion *string   `json:"software_version,omitempty"`
+		Contacts        *[]string `json:"contacts,omitempty"`
+	}
+	if strictjson.Decode(bytes.NewReader(raw), 16<<10, &wire) != nil {
+		return NativeMetadata{}, OAuthInvalidMetadata
+	}
+	for _, v := range []*string{wire.ClientURI, wire.LogoURI, wire.PolicyURI, wire.TOSURI, wire.SoftwareID, wire.SoftwareVersion} {
+		if v != nil && (len(*v) > 1024 || strings.IndexFunc(*v, unicode.IsControl) >= 0) {
+			return NativeMetadata{}, OAuthInvalidMetadata
+		}
+	}
+	if wire.Contacts != nil {
+		if len(*wire.Contacts) > 8 {
+			return NativeMetadata{}, OAuthInvalidMetadata
+		}
+		for _, v := range *wire.Contacts {
+			if len(v) > 254 || strings.IndexFunc(v, unicode.IsControl) >= 0 {
+				return NativeMetadata{}, OAuthInvalidMetadata
+			}
+		}
+	}
+	return wire.NativeMetadata, nil
+}
 func (o *SiteOAuth) Register(ctx context.Context, sourceKey string, raw []byte) (NativeRegistration, error) {
 	var empty NativeRegistration
 	if err := o.reserveRegistration(ctx, sourceKey); err != nil {
 		return empty, err
 	}
-	var m NativeMetadata
-	if strictjson.Decode(bytes.NewReader(raw), 16<<10, &m) != nil ||
+	m, parseErr := parseNativeMetadata(raw)
+	if parseErr != nil ||
 		m.AuthMethod != "none" || len(m.Responses) != 1 || m.Responses[0] != "code" ||
 		(m.Application != nil && *m.Application != "native") {
 		return empty, OAuthInvalidMetadata

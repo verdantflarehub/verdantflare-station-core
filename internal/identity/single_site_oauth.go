@@ -38,6 +38,7 @@ type SiteOAuth struct {
 	resources   map[string]bool
 	workBuddy   bool
 	antigravity bool
+	localhost   bool
 }
 
 func (s *Service) NewSiteOAuth(origin string, paths []string, workBuddy bool) (*SiteOAuth, error) {
@@ -45,11 +46,14 @@ func (s *Service) NewSiteOAuth(origin string, paths []string, workBuddy bool) (*
 }
 
 func (s *Service) NewSiteOAuthWithCallbacks(origin string, paths []string, workBuddy, antigravity bool) (*SiteOAuth, error) {
+	return s.NewSiteOAuthWithLoopback(origin, paths, workBuddy, antigravity, false)
+}
+func (s *Service) NewSiteOAuthWithLoopback(origin string, paths []string, workBuddy, antigravity, localhost bool) (*SiteOAuth, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host || strings.ToLower(origin) != origin || len(paths) == 0 {
 		return nil, Invalid
 	}
-	o := &SiteOAuth{s, origin + "/identity/mcp/oauth", map[string]bool{}, workBuddy, antigravity}
+	o := &SiteOAuth{s, origin + "/identity/mcp/oauth", map[string]bool{}, workBuddy, antigravity, localhost}
 	for _, p := range paths {
 		if (p != "/mcp" && p != "/studio/mcp/portable-v1") || o.resources[origin+p] {
 			return nil, Invalid
@@ -80,6 +84,9 @@ func (o *SiteOAuth) callbackClass(raw string) string {
 		return ""
 	}
 	n, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err == nil && n > 0 && o.localhost && raw == "http://localhost:"+strconv.Itoa(int(n))+"/callback" {
+		return "localhost/callback"
+	}
 	if err != nil || n == 0 || raw != "http://127.0.0.1:"+strconv.Itoa(int(n))+u.Path {
 		return ""
 	}

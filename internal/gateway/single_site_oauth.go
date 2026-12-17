@@ -29,9 +29,9 @@ type siteService struct {
 }
 
 func NewSiteService(s *identity.Service, origin string, paths []string, workBuddy bool, next http.Handler) (*siteService, error) {
-	return newSiteService(s, origin, paths, workBuddy, false, next)
+	return newSiteService(s, origin, paths, workBuddy, false, false, next)
 }
-func newSiteService(s *identity.Service, origin string, paths []string, workBuddy, antigravity bool, next http.Handler) (*siteService, error) {
+func newSiteService(s *identity.Service, origin string, paths []string, workBuddy, antigravity, localhost bool, next http.Handler) (*siteService, error) {
 	if s == nil || next == nil {
 		return nil, identity.Invalid
 	}
@@ -39,7 +39,7 @@ func newSiteService(s *identity.Service, origin string, paths []string, workBudd
 	if err != nil {
 		return nil, err
 	}
-	o, err := s.NewSiteOAuthWithCallbacks(origin, paths, workBuddy, antigravity)
+	o, err := s.NewSiteOAuthWithLoopback(origin, paths, workBuddy, antigravity, localhost)
 	if err != nil {
 		return nil, err
 	}

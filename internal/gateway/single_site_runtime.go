@@ -26,13 +26,14 @@ func OpenSiteService(ctx context.Context, svc *identity.Service, file string, ne
 		Station     string   `json:"station_id"`
 		Origin      string   `json:"public_origin"`
 		Paths       []string `json:"resources"`
+		Localhost   *bool    `json:"claude_localhost_loopback,omitempty"`
 		WorkBuddy   bool     `json:"workbuddy_loopback"`
 		Antigravity *bool    `json:"antigravity_local,omitempty"`
 	}
 	if strictjson.Decode(f, 16<<10, &c) != nil || c.Station != svc.StationID {
 		return nil, identity.Invalid
 	}
-	h, err := newSiteService(svc, c.Origin, c.Paths, c.WorkBuddy, c.Antigravity != nil && *c.Antigravity, next)
+	h, err := newSiteService(svc, c.Origin, c.Paths, c.WorkBuddy, c.Antigravity != nil && *c.Antigravity, c.Localhost != nil && *c.Localhost, next)
 	if err != nil {
 		return nil, err
 	}
