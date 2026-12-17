@@ -104,6 +104,59 @@ func TestSiteOAuth(t *testing.T) {
 		}
 	}
 	q := url.Values{"client_id": {client}, "state": {"opaque-state"}, "response_type": {"code"}, "redirect_uri": {redirect}, "resource": {r}, "code_challenge": {request.Challenge}, "code_challenge_method": {"S256"}}
+	t.Run("separate exact HTTPS callback and audience", func(t *testing.T) {
+		if o.callbackClass(antigravityLocalCallback) != "" {
+			t.Fatal("cloud callback enabled by default")
+		}
+		if _, e := svc.NewSiteOAuthWithCallbacks(origin, []string{"/mcp"}, true, true); e != Invalid {
+			t.Fatal("callback without portable endpoint", e)
+		}
+		local, e := svc.NewSiteOAuthWithCallbacks(origin, paths, false, true)
+		must(e)
+		for _, bad := range []string{antigravityLocalCallback + "/", antigravityLocalCallback + "?x", antigravityLocalCallback + "#", "https://antigravity.google:443/oauth-callback", "https://antigravity.google.com/oauth/callback", "https://antigravity.google.invalid/oauth-callback", "http://127.0.0.1:1234/oauth/callback"} {
+			if local.callbackClass(bad) != "" {
+				t.Fatal("unapproved callback class")
+			}
+		}
+		metadata := NativeMetadata{Redirects: []string{antigravityLocalCallback}, Responses: []string{"code"}, Grants: []string{"authorization_code"}, AuthMethod: "none"}
+		data, e := json.Marshal(metadata)
+		must(e)
+		reg, e := local.Register(ctx, strings.Repeat("c", 64), data)
+		must(e)
+		query, e := url.ParseQuery(q.Encode())
+		must(e)
+		query.Set("client_id", reg.ClientID)
+		query.Set("redirect_uri", antigravityLocalCallback)
+		if _, e = local.BeginConsent(ctx, query); e != OAuthInvalidTarget {
+			t.Fatal("standard audience allowed", e)
+		}
+		query.Set("resource", p)
+		req, e := local.BeginConsent(ctx, query)
+		must(e)
+		if _, e = o.Confirm(ctx, req, session.AccessToken); e == nil {
+			t.Fatal("disabled callback confirmed")
+		}
+		details, e := local.Confirm(ctx, req, session.AccessToken)
+		must(e)
+		loc, e := local.Decide(ctx, req, session.AccessToken, details.Proof, "allow")
+		must(e)
+		dest, e := url.Parse(loc)
+		must(e)
+		if dest.Query().Get("code") == "" || strings.Split(loc, "?")[0] != antigravityLocalCallback {
+			t.Fatal("callback changed")
+		}
+		values := url.Values{"grant_type": {"authorization_code"}, "client_id": {reg.ClientID}, "code": {dest.Query().Get("code")}, "resource": {p}, "redirect_uri": {redirect}, "code_verifier": {verifier}}
+		if _, e = local.Exchange(ctx, values); e != OAuthInvalidGrant {
+			t.Fatal("callback drift", e)
+		}
+		values.Set("redirect_uri", antigravityLocalCallback)
+		pair, e := local.Exchange(ctx, values)
+		must(e)
+		if _, e = local.Introspect(ctx, pair.AccessToken, r); e != OAuthInvalidGrant {
+			t.Fatal("portable token crossed audience", e)
+		}
+		must(local.Revoke(ctx, reg.ClientID, pair.AccessToken))
+	})
 	t.Run("shared capacity and independent revocation", func(t *testing.T) {
 		must(svc.SetMCPCredentialEncryptionKey(digestOAuth(uuid.NewString())))
 		create := func() (MCPCredentialCreation, error) {

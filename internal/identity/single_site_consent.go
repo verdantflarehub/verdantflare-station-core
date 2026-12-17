@@ -88,7 +88,7 @@ func (o *SiteOAuth) BeginConsent(ctx context.Context, q url.Values) (SiteRequest
 	if err != nil {
 		return empty, err
 	}
-	if o.loopback(registered) != o.loopback(r.RedirectURI) {
+	if o.callbackClass(registered) != o.callbackClass(r.RedirectURI) {
 		return empty, Invalid
 	}
 	key, _, err := newToken()

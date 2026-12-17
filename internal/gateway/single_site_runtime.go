@@ -23,15 +23,16 @@ func OpenSiteService(ctx context.Context, svc *identity.Service, file string, ne
 	}
 	defer f.Close()
 	var c struct {
-		Station   string   `json:"station_id"`
-		Origin    string   `json:"public_origin"`
-		Paths     []string `json:"resources"`
-		WorkBuddy bool     `json:"workbuddy_loopback"`
+		Station     string   `json:"station_id"`
+		Origin      string   `json:"public_origin"`
+		Paths       []string `json:"resources"`
+		WorkBuddy   bool     `json:"workbuddy_loopback"`
+		Antigravity *bool    `json:"antigravity_local,omitempty"`
 	}
 	if strictjson.Decode(f, 16<<10, &c) != nil || c.Station != svc.StationID {
 		return nil, identity.Invalid
 	}
-	h, err := NewSiteService(svc, c.Origin, c.Paths, c.WorkBuddy, next)
+	h, err := newSiteService(svc, c.Origin, c.Paths, c.WorkBuddy, c.Antigravity != nil && *c.Antigravity, next)
 	if err != nil {
 		return nil, err
 	}

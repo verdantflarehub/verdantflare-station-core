@@ -33,28 +33,48 @@ var oauthVerifier = regexp.MustCompile(`^[a-zA-Z0-9._~-]{43,128}$`)
 // SiteOAuth receives a controlled origin and an explicit subset of the station's
 // public resource paths. Never build this object from a request.
 type SiteOAuth struct {
-	service   *Service
-	issuer    string
-	resources map[string]bool
-	workBuddy bool
+	service     *Service
+	issuer      string
+	resources   map[string]bool
+	workBuddy   bool
+	antigravity bool
 }
 
 func (s *Service) NewSiteOAuth(origin string, paths []string, workBuddy bool) (*SiteOAuth, error) {
+	return s.NewSiteOAuthWithCallbacks(origin, paths, workBuddy, false)
+}
+
+func (s *Service) NewSiteOAuthWithCallbacks(origin string, paths []string, workBuddy, antigravity bool) (*SiteOAuth, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host || strings.ToLower(origin) != origin || len(paths) == 0 {
 		return nil, Invalid
 	}
-	o := &SiteOAuth{s, origin + "/identity/mcp/oauth", map[string]bool{}, workBuddy}
+	o := &SiteOAuth{s, origin + "/identity/mcp/oauth", map[string]bool{}, workBuddy, antigravity}
 	for _, p := range paths {
 		if (p != "/mcp" && p != "/studio/mcp/portable-v1") || o.resources[origin+p] {
 			return nil, Invalid
 		}
 		o.resources[origin+p] = true
 	}
+	if antigravity && !o.resources[origin+portableResource] {
+		return nil, Invalid
+	}
 	return o, nil
 }
 
-func (o *SiteOAuth) loopback(raw string) string {
+const portableResource = "/studio/mcp/portable-v1"
+const antigravityLocalCallback = "https://antigravity.google/oauth-callback"
+
+func (o *SiteOAuth) Capabilities() map[string]any {
+	origin := strings.TrimSuffix(o.issuer, "/identity/mcp/oauth")
+	return map[string]any{"issuer": o.issuer, "standard": o.resources[origin+"/mcp"], "portable": o.resources[origin+portableResource], "workbuddy_loopback": o.workBuddy, "antigravity_local": o.antigravity}
+}
+
+// Only loopback callbacks may vary their port between registration and authorization.
+func (o *SiteOAuth) callbackClass(raw string) string {
+	if o.antigravity && raw == antigravityLocalCallback {
+		return raw
+	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Path != "/callback" && !(o.workBuddy && u.Path == "/oauth/callback")) {
 		return ""
@@ -95,7 +115,10 @@ func (o *SiteOAuth) validateRequest(r ConfirmedOAuthRequest) error {
 	if r.Scope != "" && r.Scope != "vf:mcp" {
 		return OAuthInvalidScope
 	}
-	path := o.loopback(r.RedirectURI)
+	path := o.callbackClass(r.RedirectURI)
+	if path == antigravityLocalCallback && !strings.HasSuffix(r.Resource, portableResource) {
+		return OAuthInvalidTarget
+	}
 	ch, err := base64.RawURLEncoding.Strict().DecodeString(r.Challenge)
 	if err != nil || len(ch) != 32 || len(r.Challenge) != 43 || r.Method != "S256" || path == "" || !validUUIDv7(r.ClientID) || !validUUIDv7(r.RequestID) {
 		return Invalid
@@ -115,7 +138,7 @@ func (o *SiteOAuth) issueCode(ctx context.Context, tx pgx.Tx, actor IdentityCont
 	if err != nil {
 		return "", err
 	}
-	if o.loopback(r.RedirectURI) != o.loopback(registered) || (r.Persistent && !persistent) {
+	if o.callbackClass(r.RedirectURI) != o.callbackClass(registered) || (r.Persistent && !persistent) {
 		return "", Invalid
 	}
 	id, err := newID()

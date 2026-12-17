@@ -83,7 +83,7 @@ func (o *SiteOAuth) Register(ctx context.Context, sourceKey string, raw []byte) 
 		(m.Application != nil && *m.Application != "native") {
 		return empty, OAuthInvalidMetadata
 	}
-	if len(m.Redirects) != 1 || o.loopback(m.Redirects[0]) == "" {
+	if len(m.Redirects) != 1 || o.callbackClass(m.Redirects[0]) == "" {
 		return empty, OAuthInvalidRedirect
 	}
 	var code, refresh bool

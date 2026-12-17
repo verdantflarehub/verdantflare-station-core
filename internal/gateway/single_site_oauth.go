@@ -29,6 +29,9 @@ type siteService struct {
 }
 
 func NewSiteService(s *identity.Service, origin string, paths []string, workBuddy bool, next http.Handler) (*siteService, error) {
+	return newSiteService(s, origin, paths, workBuddy, false, next)
+}
+func newSiteService(s *identity.Service, origin string, paths []string, workBuddy, antigravity bool, next http.Handler) (*siteService, error) {
 	if s == nil || next == nil {
 		return nil, identity.Invalid
 	}
@@ -36,7 +39,7 @@ func NewSiteService(s *identity.Service, origin string, paths []string, workBudd
 	if err != nil {
 		return nil, err
 	}
-	o, err := s.NewSiteOAuth(origin, paths, workBuddy)
+	o, err := s.NewSiteOAuthWithCallbacks(origin, paths, workBuddy, antigravity)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +114,11 @@ func (s *siteService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *siteService) handle(ctx context.Context, in siteEnvelope) (any, error) {
 	read := func(v any) bool { return strictjson.Decode(bytes.NewReader(in.Payload), 64<<10, v) == nil }
 	switch in.Action {
+	case "capabilities":
+		if !read(&struct{}{}) {
+			return nil, identity.Invalid
+		}
+		return s.oauth.Capabilities(), nil
 	case "register":
 		var d struct {
 			Source   string `json:"source"`
