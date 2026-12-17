@@ -43,7 +43,7 @@ func TestPreinstalledUpgradePreservesUnboundHistory(t *testing.T) {
 		}
 	}
 	queries := []string{
-		`SELECT (to_jsonb(o)-'installation_id')::text FROM station.app_operations o`,
+		`SELECT to_jsonb(o)::text FROM station.app_operations o`,
 		`SELECT json_agg(m ORDER BY version)::text FROM station.schema_migrations m WHERE version<=9`,
 	}
 	before := make([]string, len(queries))
@@ -51,6 +51,11 @@ func TestPreinstalledUpgradePreservesUnboundHistory(t *testing.T) {
 		if err = pool.QueryRow(ctx, q).Scan(&before[i]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Compare complete historical rows, including the defaults added by
+	// migrations 35–37 for an already completed operation.
+	if err = pool.QueryRow(ctx, `SELECT ($1::jsonb || '{"force_basis_operation_id":null,"accepted_at":null,"deadline_at":null,"download_progress_at":null,"purge_data":false,"installation_id":null}'::jsonb)::text`, before[0]).Scan(&before[0]); err != nil {
+		t.Fatal(err)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		if err = Apply(ctx, pool, station); err != nil {
