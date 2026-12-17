@@ -202,6 +202,22 @@ func TestBlenderDelegationRechecksCurrentManagerAndIsolatesCredentials(t *testin
 	if w := destroy(control.Token); w.Code != 200 || calls != 6 {
 		t.Fatal("private destroy forwarding failed", w.Code)
 	}
+	expectedAction = "reconcile"
+	reconcile := func(token, kind string) *httptest.ResponseRecorder {
+		return call(token, func(r *http.Request) {
+			r.URL.Path = "/internal/v1/blender/reconcile"
+			body, _ := json.Marshal(blenderAccess{StationID: station, OrganizationID: manager.OrganizationID, UserID: manager.UserID, ProjectID: input.ProjectID, InstanceID: input.InstanceID, StartOperationID: input.OperationID, Kind: kind})
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		})
+	}
+	if reconcile(manager.AccessToken, "settle").Code != 401 || reconcile(control.Token, "worker").Code != 400 || calls != 6 {
+		t.Fatal("reconcile admission")
+	}
+	for _, mode := range []string{"observe", "workspace", "settle"} {
+		if w := reconcile(control.Token, mode); w.Code != 200 {
+			t.Fatal(mode, w.Code)
+		}
+	}
 	if strings.Contains(logs.String(), "worker-private-secret") || strings.Contains(logs.String(), manager.AccessToken) || strings.Contains(logs.String(), control.RuntimeToken) {
 		t.Fatal("credentials logged")
 	}

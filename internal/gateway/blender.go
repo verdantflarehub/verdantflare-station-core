@@ -230,7 +230,15 @@ func (s *Server) blenderAccess(w http.ResponseWriter, r *http.Request, requestID
 		failure(w, requestID, err)
 		return
 	}
-	s.blenderExecute(w, r, requestID, control, "access", in, in.UserID, in.OrganizationID, in.StationID)
+	action := "access"
+	if r.URL.Path == "/internal/v1/blender/reconcile" {
+		if in.Kind != "observe" && in.Kind != "settle" && in.Kind != "workspace" {
+			failure(w, requestID, identity.Invalid)
+			return
+		}
+		action = "reconcile"
+	}
+	s.blenderExecute(w, r, requestID, control, action, in, in.UserID, in.OrganizationID, in.StationID)
 }
 
 func (s *Server) blenderOptions(w http.ResponseWriter, r *http.Request, requestID string) {

@@ -289,6 +289,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		"/internal/v1/blender/start":                       "POST",
 		"/internal/v1/blender/stop":                        "POST",
 		"/internal/v1/blender/destroy":                     "POST",
+		"/internal/v1/blender/reconcile":                   "POST",
 		"/internal/v1/blender/access":                      "POST",
 		"/internal/v1/blender/options":                     "POST",
 		"/app-commands":                                    "POST", "/healthz": "GET", "/readyz": "GET", "/identity/bootstrap": "POST", "/identity/login": "POST", "/identity/refresh": "POST", "/identity/logout": "POST", "/identity/me": "GET", "/identity/scopes": "GET", "/station/health": "GET",
@@ -444,7 +445,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	case "/internal/v1/blender/destroy":
 		s.blenderDestroy(w, r, requestID)
 		return
-	case "/internal/v1/blender/access":
+	case "/internal/v1/blender/reconcile", "/internal/v1/blender/access":
 		s.blenderAccess(w, r, requestID)
 		return
 	case "/healthz":
