@@ -3,7 +3,7 @@ name: Station Core
 env:
   IMAGE_NAME: wod/verdantflare-station
   SERVICE: station-core
-  VERSION: 0.3.106
+  VERSION: ${{ github.ref == 'refs/heads/dev' && format('0.3.107-dev.{0}', github.run_id) || '0.3.106' }}
 
 
 on:
@@ -21,6 +21,7 @@ concurrency:
 
 jobs:
   integration-binary:
+    if: github.ref == 'refs/heads/release'
     name: Compile remote database test artifact
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -41,13 +42,27 @@ jobs:
           retention-days: 7
           if-no-files-found: error
   image:
-    name: Build image and publish release
+    if: github.ref == 'refs/heads/release' || (github.ref == 'refs/heads/dev' && github.event_name == 'workflow_dispatch')
+    name: Build versioned Station Core image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.ref == 'refs/heads/dev' && '067c3579b30e968e6c8cd7e46329ec6ba14fbe25' || github.sha }}
+      - name: Limit the 5090 dev build to the installed baseline and the card fix
+        if: github.ref == 'refs/heads/dev'
+        env:
+          FIX: 13ebe99d1d1218125575db44783af5b51240c608
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "067c3579b30e968e6c8cd7e46329ec6ba14fbe25"
+          test "$(git rev-parse "$GITHUB_SHA^")" = "$FIX"
+          git diff "$FIX^" "$FIX" -- internal/appcenter/v2.go internal/appcenter/v2_test.go | git apply --index
+          test "$(git diff --cached --name-only | paste -sd, -)" = "internal/appcenter/v2.go,internal/appcenter/v2_test.go"
       - uses: docker/setup-buildx-action@v3
       - name: Configure release destination
         id: registry
