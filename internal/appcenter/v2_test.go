@@ -279,6 +279,51 @@ func assertCardSchemaV2(t *testing.T, card CardV2) {
 	}
 }
 
+func TestProjectCardV2UpdateRequiresNewerVersion(t *testing.T) {
+	for _, tc := range []struct {
+		installed, candidate string
+		want                 bool
+	}{
+		{"0.3.9", "0.3.8", false},
+		{"0.13.0", "0.12.17", false},
+		{"0.2.21", "0.2.20", false},
+		{"0.18.7", "0.18.5", false},
+		{"0.3.9", "0.3.9", false},
+		{"0.3.9", "", false},
+		{"0.3.9", "unknown", false},
+		{"0.3.9", "0.3.10", true},
+	} {
+		for _, state := range []string{"running", "stopped", "failed"} {
+			t.Run(tc.installed+"-to-"+tc.candidate+"/"+state, func(t *testing.T) {
+				in := CardV2Input{
+					CardKey: "image-mcp", AppID: "image-mcp",
+					Display:   DisplayV2{Name: "Image", Description: "Image", GroupID: "image", PublisherID: "verdantflare"},
+					Installed: true, InstallationState: "installed", InstalledVersion: tc.installed, CandidateVersion: tc.candidate,
+					DesiredState: "running", CanManage: true, ForceUpgradeRequired: true,
+					ProbeHealthy: state != "failed", UpgradeFailed: state == "failed",
+				}
+				if state == "stopped" {
+					in.DesiredState = "stopped"
+				}
+				card := ProjectCardV2(in)
+				assertCardSchemaV2(t, card)
+				var hasUpgrade bool
+				for _, action := range card.Actions {
+					if action.Kind == "upgrade" {
+						hasUpgrade = true
+						if !action.Enabled || action.Options == nil || action.Options.ForceConfirmation == nil || !*action.Options.ForceConfirmation {
+							t.Fatalf("lost eligible upgrade options: %+v", action)
+						}
+					}
+				}
+				if card.UpdateAvailable != tc.want || hasUpgrade != tc.want {
+					t.Fatalf("updateAvailable=%t, upgrade action=%t, want both %t", card.UpdateAvailable, hasUpgrade, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // B3: lifecycle-v2 §5.5 / acceptance S4 — a failed upgrade whose old version
 // still runs healthy projects running + lastOperation.result=failed, keeping
 // the update available; only an unhealthy service projects UPGRADE_FAILED.
