@@ -297,10 +297,21 @@ func (s *Service) SweepExpired(ctx context.Context) (int, error) {
 func (s *Service) RunSweeper(ctx context.Context, logger *slog.Logger) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	retention := time.NewTicker(time.Hour)
+	defer retention.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-retention.C:
+			step, cancel := context.WithTimeout(ctx, 2*time.Second)
+			count, err := s.pruneUpdateLog(step)
+			cancel()
+			if err != nil && ctx.Err() == nil && logger != nil {
+				logger.Warn("update_log_prune_failed")
+			} else if count > 0 && logger != nil {
+				logger.Info("update_log_pruned", "count", count)
+			}
 		case <-ticker.C:
 			step, cancel := context.WithTimeout(ctx, 5*time.Second)
 			count, err := s.SweepExpired(step)
