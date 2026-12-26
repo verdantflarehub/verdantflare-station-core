@@ -87,7 +87,7 @@ func TestEnrichFactsStudioColdRecoveryChangesRevisionAndPassesSchema(t *testing.
 		switch r.URL.Path {
 		case "/api/control/station/v2/apps.yaml":
 			w.Header().Set("Content-Type", "application/yaml")
-			_, _ = w.Write([]byte("schemaVersion: 2\napps:\n  - appId: world-mcp\n    displayName: World MCP\n    groupId: video\n    brand: vf\n    description: World MCP\n    version: 0.2.0\n    images:\n      - component: app\n        image: registry.verdantflare.ai/wod/verdantflare-app:world-mcp-v0.2.0\n"))
+			_, _ = w.Write([]byte("schemaVersion: 2\napps:\n  - appId: world-mcp\n    displayName: World MCP\n    groupId: video\n    brand: vf\n    description: World MCP\n    version: 0.2.1\n    disabledReason: pending\n    images:\n      - component: app\n        image: registry.verdantflare.ai/wod/verdantflare-app:world-mcp-v0.2.0\n"))
 		case "/api/control/station/v2/apps/slow/versions/0.2.0":
 			select {
 			case <-peerReady:
