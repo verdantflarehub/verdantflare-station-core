@@ -271,6 +271,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		"/appcenter/v1/operations":                         "GET",
 		"/appcenter/v2/database-access":                    "GET",
 		"/appcenter/v2/database-repair":                    "POST",
+		"/appcenter/v2/logs":                               "GET",
 		"/appcenter/v2/view":                               "GET",
 		"/appcenter/v2/events":                             "GET",
 		"/appcenter/v2/refresh":                            "POST",
@@ -603,6 +604,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		s.repairDatabase(w, r, ctx, user)
 		return
 	}
+	if route == "/appcenter/v2/logs" {
+		s.serveUpdateLog(w, r, ctx, requestID, user)
+		return
+	}
 	if route == "/appcenter/v2/view" {
 		s.serveAppCenterV2View(w, r, ctx, requestID, user)
 		return
@@ -753,7 +758,7 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 // isAppCenterReadRoute lists the read-only AppCenter routes that native members
 // may call. Command, refresh and legacy management routes are intentionally absent.
 func isAppCenterReadRoute(route string) bool {
-	return route == "/appcenter/v2/database-access" || route == "/appcenter/v1/facts" || route == "/appcenter/v2/view" || route == "/appcenter/v2/events"
+	return route == "/appcenter/v2/logs" || route == "/appcenter/v2/database-access" || route == "/appcenter/v1/facts" || route == "/appcenter/v2/view" || route == "/appcenter/v2/events"
 }
 
 // appCenterHandlerContext exempts the long-lived v2 SSE stream from the 10s
