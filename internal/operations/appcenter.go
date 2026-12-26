@@ -192,7 +192,13 @@ func (s *Service) AppCenterFacts(ctx context.Context, user identity.IdentityCont
 	if err != nil {
 		return empty, err
 	}
-	s.AppCenterAdmissionSource.project(ctx, user, &facts, foreign, forceBases)
-	EnrichFactsStudio(ctx, s.Catalog, &facts, marketPackageDigests)
+	// Both the gateway and Studio stop waiting at ten seconds. Keep the
+	// candidate sweep and registry lookups from consuming each other's time.
+	candidates, endCandidates := context.WithTimeout(ctx, 3*time.Second)
+	s.AppCenterAdmissionSource.project(candidates, user, &facts, foreign, forceBases)
+	endCandidates()
+	registry, endRegistry := context.WithTimeout(ctx, 4*time.Second)
+	EnrichFactsStudio(registry, s.Catalog, &facts, marketPackageDigests)
+	endRegistry()
 	return facts, nil
 }

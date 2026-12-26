@@ -82,11 +82,22 @@ func TestEnrichFactsStudioColdRecoveryChangesRevisionAndPassesSchema(t *testing.
 	)
 
 	var marketDown atomic.Bool
+	peerReady := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/control/station/v2/apps.yaml":
 			w.Header().Set("Content-Type", "application/yaml")
 			_, _ = w.Write([]byte("schemaVersion: 2\napps:\n  - appId: world-mcp\n    displayName: World MCP\n    groupId: video\n    brand: vf\n    description: World MCP\n    version: 0.2.0\n    images:\n      - component: app\n        image: registry.verdantflare.ai/wod/verdantflare-app:world-mcp-v0.2.0\n"))
+		case "/api/control/station/v2/apps/slow/versions/0.2.0":
+			select {
+			case <-peerReady:
+			case <-r.Context().Done():
+				t.Error("slow app blocked unrelated lookup")
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/api/control/station/v2/apps/fast/versions/0.2.0":
+			close(peerReady)
+			_ = json.NewEncoder(w).Encode(map[string]any{"chart": map[string]string{"packageDigest": studioDigest}})
 		case "/api/control/station/v2/apps/world-mcp/versions/0.2.0":
 			if marketDown.Load() {
 				w.WriteHeader(http.StatusBadGateway)
@@ -195,4 +206,19 @@ func TestEnrichFactsStudioColdRecoveryChangesRevisionAndPassesSchema(t *testing.
 	if !foundWorldDown || !foundWorldUp || !foundLegacy {
 		t.Fatalf("unexpected studio states: down=%v up=%v legacy=%v", foundWorldDown, foundWorldUp, foundLegacy)
 	}
+	t.Run("slow app does not block sibling or change card order", func(t *testing.T) {
+		facts := appcenter.Facts{Items: []appcenter.Fact{
+			{AppID: "slow", Installation: &appcenter.Installation{InstallationID: instLegacy, State: "installed", AppVersion: "0.2.0"}},
+			{AppID: "fast", Installation: &appcenter.Installation{InstallationID: instWorldMCP, State: "installed", AppVersion: "0.2.0"}},
+		}}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		EnrichFactsStudio(ctx, cat, &facts, map[string]string{instLegacy: pkgDigest, instWorldMCP: pkgDigest})
+		for i, reason := range []string{"STUDIO_UNAVAILABLE", "STUDIO_DIGEST_MISMATCH"} {
+			card := facts.Items[i]
+			if card.Studio != nil || card.StudioReasonCode == nil || *card.StudioReasonCode != reason {
+				t.Fatal(i, card.AppID, reason)
+			}
+		}
+	})
 }
