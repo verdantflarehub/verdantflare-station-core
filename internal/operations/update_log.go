@@ -40,6 +40,8 @@ func (e *UpdateLogEntry) setFailure(code, message string) {
 	e.ReasonCode = code
 }
 
+const updateLogCutoff = `now() - interval '2160 hours'`
+
 const updateLogSQL = `SELECT o.updated_at,o.status,COALESCE((
  SELECT p.app_version FROM station.app_operations p
  WHERE p.station_id=o.station_id AND p.organization_id=o.organization_id
@@ -53,7 +55,8 @@ JOIN station.app_installations i ON i.installation_id=o.installation_id
  AND i.station_id=o.station_id AND i.organization_id=o.organization_id AND i.app_id=o.app_id
 WHERE o.station_id=$1 AND o.organization_id=$2 AND o.app_id=$3
  AND i.state='installed' AND o.action='upgrade' AND o.status IN ('failed','succeeded')
-ORDER BY o.updated_at DESC,o.operation_id DESC LIMIT 20`
+ AND o.updated_at >= ` + updateLogCutoff + `
+ORDER BY o.updated_at DESC,o.operation_id DESC LIMIT 10`
 
 func (s *Service) UpdateLog(ctx context.Context, user identity.IdentityContext, appID string) ([]UpdateLogEntry, error) {
 	if s == nil || !s.canViewAppCenter(user) {
