@@ -390,12 +390,15 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 		candidateVer = &v
 	}
 
+	// A station may already run a newer build than the shared catalog.
+	// Same-version recovery is not an update offered by the app directory.
 	card := CardV2{
 		CardKey:          in.CardKey,
 		AppID:            in.AppID,
 		Display:          in.Display,
 		InstalledVersion: installedVer,
 		CandidateVersion: candidateVer,
+		UpdateAvailable:  installedVer != nil && VersionNewer(in.CandidateVersion, *installedVer),
 		LastOperation:    in.LastOp,
 		Actions:          []ActionV2{},
 	}
@@ -441,7 +444,10 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 	case in.UpgradeFailed && !upgradeRolledBackHealthy(in):
 		card.State = "abnormal"
 		r := "UPGRADE_FAILED"
-		m := "更新失败，可重试更新或移除"
+		m := "更新失败，暂无更高版本可重试"
+		if card.UpdateAvailable {
+			m = "更新失败，可重试更新或移除"
+		}
 		card.StateReason = &r
 		card.StateMessage = &m
 		d := normalizeDesiredState(in.DesiredState)
@@ -470,10 +476,6 @@ func ProjectCardV2(in CardV2Input) CardV2 {
 		card.State = "running"
 		d := "running"
 		card.DesiredState = &d
-	}
-
-	if card.State != "not_installed" && installedVer != nil && candidateVer != nil && *installedVer != *candidateVer {
-		card.UpdateAvailable = true
 	}
 
 	card.Actions = projectActionsV2(in, card)
@@ -557,7 +559,7 @@ func projectActionsV2(in CardV2Input, card CardV2) []ActionV2 {
 			{Kind: "open", Enabled: true, ReasonCode: nil, Placement: "primary", Variant: "default"},
 			{Kind: "restart", Enabled: in.CanManage, ReasonCode: denied, Placement: "inline", Variant: "default"},
 		}
-		if card.UpdateAvailable || reason == "UPGRADE_FAILED" {
+		if card.UpdateAvailable {
 			actions = append(actions, ActionV2{
 				Kind:       "upgrade",
 				Enabled:    in.CanManage && card.CandidateVersion != nil,
