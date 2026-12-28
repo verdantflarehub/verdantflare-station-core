@@ -77,7 +77,7 @@ func readPreinstalledHistory(ctx context.Context, db historyQuery, station, org,
 		var item InstallationHistory
 		var raw []byte
 		i := &item.Installation
-		if err := rows.Scan(&i.InstallationID, &i.AppID, &i.AppVersion, &i.StationID, &i.OrganizationID, &i.State, &i.Revision, &i.LastOperationID, &i.CreatedAt, &i.UpdatedAt, &raw, &item.Confirmed); err != nil {
+		if err := rows.Scan(&i.InstallationID, &i.AppID, &i.AppVersion, &i.StationID, &i.OrganizationID, &i.State, &i.DesiredState, &i.Revision, &i.LastOperationID, &i.CreatedAt, &i.UpdatedAt, &raw, &item.Confirmed); err != nil {
 			return nil, err
 		}
 		if len(raw) > 0 {

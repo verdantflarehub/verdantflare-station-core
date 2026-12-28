@@ -12,7 +12,7 @@ import (
 )
 
 func TestAppCenterCandidatesUseLocalEvidence(t *testing.T) {
-	for _, variant := range []string{"start", "stop", "restart", "degraded-stop", "install", "runtime-offline", "template-mismatch", "uid-mismatch", "missing-catalog", "stale", "foreign", "blocking", "policy-withdrawn", "runtime-unconfigured"} {
+	for _, variant := range []string{"start", "stop", "restart", "degraded-stop", "install", "runtime-offline", "template-mismatch", "uid-mismatch", "missing-catalog", "stale", "foreign", "blocking", "policy-withdrawn", "runtime-unconfigured", "cancelled"} {
 		t.Run(variant, func(t *testing.T) {
 			s, actor, installed, policy, runtime := admissionFixture(t)
 			now := time.Now()
@@ -66,7 +66,12 @@ func TestAppCenterCandidatesUseLocalEvidence(t *testing.T) {
 				s.Runtime = nil
 			}
 			fact.Lifecycle.Candidates = []appcenter.Candidate{{Kind: kind, AppVersion: installed.AppVersion}}
-			s.projectCandidate(context.Background(), actor, &fact, variant == "foreign", now)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if variant == "cancelled" {
+				cancel()
+			}
+			s.projectCandidate(ctx, actor, &fact, variant == "foreign", now)
 			if runtime.calls != 0 || fact.Lifecycle.Candidates[0].Enabled != want {
 				t.Fatal("candidate depended on live Runtime or ignored evidence", runtime.calls, fact.Lifecycle.Candidates[0])
 			}
