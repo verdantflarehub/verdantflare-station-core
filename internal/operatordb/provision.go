@@ -135,6 +135,7 @@ func Provision(ctx context.Context, db Execer, secrets SecretWriter, cfg ConnCon
   END IF;
 END $$`, qRoleLit, qIdent, DefaultConnectionLimit, qPass, qIdent, DefaultConnectionLimit, qPass),
 		fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s AUTHORIZATION %s`, qIdent, qIdent),
+		fmt.Sprintf(`GRANT USAGE, CREATE ON SCHEMA %s TO %s`, qIdent, qIdent),
 		fmt.Sprintf(`REVOKE ALL ON SCHEMA public FROM %s`, qIdent),
 		fmt.Sprintf(`REVOKE ALL ON SCHEMA station FROM %s`, qIdent),
 		fmt.Sprintf(`ALTER ROLE %s SET search_path = %s, pg_catalog`, qIdent, qIdent),

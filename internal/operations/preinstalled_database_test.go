@@ -737,6 +737,11 @@ func TestPreinstalledDatabaseVideoParallelSourceRecoveryTransaction(t *testing.T
 	if err != nil || gotID2 != id {
 		t.Fatal("0.17.38 recovery lost installation", err)
 	}
+	// recordInstallationProgress updates the installation only. Mirror the
+	// worker's terminal operation write before admitting the next recovery.
+	if _, err = tx2.Exec(ctx, `UPDATE station.app_operations SET status='succeeded',phase='completed' WHERE operation_id=$1`, newOp); err != nil {
+		t.Fatal(err)
+	}
 	newOp2 := uuid.Must(uuid.NewV7()).String()
 	if _, err = tx2.Exec(ctx, `INSERT INTO station.app_operations SELECT (jsonb_populate_record(NULL::station.app_operations,to_jsonb(o)||jsonb_build_object('operation_id',$2::text,'idempotency_key','video-recovery-038','app_id','video-mcp','app_version','0.17.38','action','adopt','status','accepted'))).* FROM station.app_operations o WHERE operation_id=$1`, op.OperationID, newOp2); err != nil {
 		t.Fatal(err)
