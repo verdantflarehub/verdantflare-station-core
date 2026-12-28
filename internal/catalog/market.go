@@ -20,11 +20,12 @@ import (
 )
 
 type MarketConfig struct {
-	BaseURL      string
-	Token        string
-	CacheFile    string
-	FallbackFile string
-	HTTPClient   *http.Client
+	BaseURL       string
+	Token         string
+	CacheFile     string
+	FallbackFile  string
+	HTTPClient    *http.Client
+	refreshClient *http.Client
 }
 
 type marketAppsYAML struct {
@@ -100,7 +101,10 @@ func LoadMarket(ctx context.Context, cfg MarketConfig, reader Reader) (*Service,
 	}
 	client := cfg.HTTPClient
 	if client == nil {
+		// RefreshMarket has a 30s deadline. Give slow version responses the
+		// remaining budget without changing foreground call deadlines.
 		client = &http.Client{Timeout: 10 * time.Second}
+		cfg.refreshClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	cfg.BaseURL = baseURL
 	cfg.HTTPClient = client
@@ -136,6 +140,13 @@ func LoadMarket(ctx context.Context, cfg MarketConfig, reader Reader) (*Service,
 	return svc, nil
 }
 
+func (c *MarketConfig) backgroundClient() *http.Client {
+	if c.refreshClient != nil {
+		return c.refreshClient
+	}
+	return c.HTTPClient
+}
+
 func (s *Service) RefreshMarket(ctx context.Context) error {
 	if s == nil || s.marketCfg == nil {
 		return errors.New("market catalog not configured")
@@ -157,7 +168,7 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 		req.Header.Set("If-None-Match", etag)
 	}
 
-	resp, err := cfg.HTTPClient.Do(req)
+	resp, err := cfg.backgroundClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -291,7 +302,7 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 	if len(fetchIndices) > 0 {
 		// Keep successful immutable versions warm even when another lookup fails.
 		// The caller bounds the sweep. Only a complete catalog can replace entries.
-		workers := 8
+		workers := 4
 		if len(fetchIndices) < workers {
 			workers = len(fetchIndices)
 		}
@@ -316,7 +327,7 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 						return
 					}
 					item := pending[idx]
-					appVer, vErr := s.fetchMarketVersion(ctx, item.appID, item.ver)
+					appVer, vErr := s.fetchVersion(ctx, item.appID, item.ver, cfg.backgroundClient())
 					if vErr != nil {
 						errOnce.Do(func() {
 							firstErr = fmt.Errorf("fetch market version %s@%s: %w", item.appID, item.ver, vErr)
@@ -454,6 +465,10 @@ func (s *Service) CheckInstallGrant(ctx context.Context, appID, version, station
 }
 
 func (s *Service) fetchMarketVersion(ctx context.Context, appID, ver string) (marketAppVersion, error) {
+	return s.fetchVersion(ctx, appID, ver, s.marketCfg.HTTPClient)
+}
+
+func (s *Service) fetchVersion(ctx context.Context, appID, ver string, client *http.Client) (marketAppVersion, error) {
 	key := appID + "@" + ver
 	s.mu.RLock()
 	if cached, ok := s.versionCache[key]; ok {
@@ -465,7 +480,7 @@ func (s *Service) fetchMarketVersion(ctx context.Context, appID, ver string) (ma
 		return marketAppVersion{}, errMarketVersionMissCached
 	}
 	s.mu.RUnlock()
-	out, err := s.requestMarketVersion(ctx, appID, ver)
+	out, err := s.requestVersion(ctx, appID, ver, client)
 	if err != nil {
 		// Absent versions are stable for minutes; transport failures retry sooner.
 		ttl := marketVersionErrorTTL
@@ -506,7 +521,10 @@ var (
 )
 
 func (s *Service) requestMarketVersion(ctx context.Context, appID, ver string) (marketAppVersion, error) {
+	return s.requestVersion(ctx, appID, ver, s.marketCfg.HTTPClient)
+}
 
+func (s *Service) requestVersion(ctx context.Context, appID, ver string, client *http.Client) (marketAppVersion, error) {
 	cfg := s.marketCfg
 	url := fmt.Sprintf("%s/api/control/station/v2/apps/%s/versions/%s", cfg.BaseURL, appID, ver)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -517,7 +535,7 @@ func (s *Service) requestMarketVersion(ctx context.Context, appID, ver string) (
 	if cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	}
-	resp, err := cfg.HTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return marketAppVersion{}, err
 	}
