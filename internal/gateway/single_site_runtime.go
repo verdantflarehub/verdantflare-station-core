@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"github.com/verdantflarehub/verdantflare-station-core/internal/operations"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,7 +13,7 @@ import (
 )
 
 // Optional single-site configuration is independent of desktop federation.
-func OpenSiteService(ctx context.Context, svc *identity.Service, file string, next http.Handler, ops *operations.Service) (http.Handler, error) {
+func OpenSiteService(ctx context.Context, svc *identity.Service, file string, next http.Handler) (http.Handler, error) {
 	if !filepath.IsAbs(file) {
 		return nil, identity.Invalid
 	}
@@ -38,7 +37,6 @@ func OpenSiteService(ctx context.Context, svc *identity.Service, file string, ne
 	if err != nil {
 		return nil, err
 	}
-	h.ops = ops
 	go func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
