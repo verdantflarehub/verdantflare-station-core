@@ -138,6 +138,12 @@ func (s *Service) DispatchOne(ctx context.Context, client pb.AppRuntimeClient) (
 			return true, err
 		}
 	}
+	if bound != nil && bound.Guard.SchemaVersion == 7 && progress.Activity != nil {
+		raw, _ := json.Marshal(activityOf(progress.Activity))
+		if _, err = tx.Exec(ctx, `UPDATE station.appcenter_operation_inputs SET execution=jsonb_set(execution,'{upgrade,execution}',$2::jsonb) WHERE operation_id=$1`, in.OperationId, raw); err != nil {
+			return true, err
+		}
+	}
 	if err = recordInstallationProgress(ctx, tx, in.OperationId, in.Action, progress.Status); err != nil {
 		return true, err
 	}

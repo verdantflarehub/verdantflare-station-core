@@ -2078,8 +2078,16 @@
                 "description": "D3：仅 remove 可用；true 时同时删除任务台账 schema，默认 false 只撤销数据库登录。",
                 "type": "boolean"
               },
+              "previewToken": {
+                "type": "string",
+                "minLength": 32,
+                "maxLength": 2048
+              },
+              "requireIdle": {
+                "type": "boolean"
+              },
               "force": {
-                "description": "仅 upgrade 可用，用户已确认强制更新。",
+                "description": "仅供旧版请求兼容。",
                 "type": "boolean"
               }
             },
@@ -2151,12 +2159,48 @@
                 }
               }
             },
+            "then": {
+              "properties": {
+                "options": {
+                  "if": {
+                    "required": [
+                      "requireIdle"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "previewToken"
+                    ]
+                  },
+                  "not": {
+                    "required": [
+                      "force",
+                      "previewToken"
+                    ]
+                  }
+                }
+              }
+            },
             "else": {
               "properties": {
                 "options": {
                   "not": {
-                    "required": [
-                      "force"
+                    "anyOf": [
+                      {
+                        "required": [
+                          "force"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "previewToken"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "requireIdle"
+                        ]
+                      }
                     ]
                   }
                 }

@@ -36,19 +36,20 @@ type AppCenterCommand struct {
 // This is server-verified execution input, never a client-supplied template or
 // endpoint. Runtime must consume it before this submitter is exposed publicly.
 type AppCenterExecution struct {
-	AppID                  string `json:"appId"`
-	AppVersion             string `json:"appVersion"`
-	Action                 string `json:"action"`
-	SchemaVersion          int    `json:"schemaVersion"`
-	ReleaseDigest          string `json:"releaseDigest"`
-	TemplateDigest         string `json:"templateDigest"`
-	Source                 string `json:"source,omitempty"`
-	PolicyRevision         string `json:"policyRevision"`
-	WorkloadUID            string `json:"workloadUID"`
-	RecoveryBaselineID     string `json:"recoveryBaselineId,omitempty"`
-	RecoveryBaselineDigest string `json:"recoveryBaselineDigest,omitempty"`
-	AdoptionInstallationID string `json:"adoptionInstallationId,omitempty"`
-	DevelopmentGrant       string `json:"developmentGrant,omitempty"`
+	AppID                  string         `json:"appId"`
+	AppVersion             string         `json:"appVersion"`
+	Action                 string         `json:"action"`
+	SchemaVersion          int            `json:"schemaVersion"`
+	ReleaseDigest          string         `json:"releaseDigest"`
+	TemplateDigest         string         `json:"templateDigest"`
+	Source                 string         `json:"source,omitempty"`
+	PolicyRevision         string         `json:"policyRevision"`
+	WorkloadUID            string         `json:"workloadUID"`
+	RecoveryBaselineID     string         `json:"recoveryBaselineId,omitempty"`
+	RecoveryBaselineDigest string         `json:"recoveryBaselineDigest,omitempty"`
+	AdoptionInstallationID string         `json:"adoptionInstallationId,omitempty"`
+	DevelopmentGrant       string         `json:"developmentGrant,omitempty"`
+	Upgrade                *UpgradeRecord `json:"upgrade,omitempty"`
 	marketRelease          bool
 }
 
@@ -131,10 +132,13 @@ func validateAppCenterInstallation(ctx context.Context, tx pgx.Tx, actor identit
 const appCenterAbsentDeleteSchemaVersion = 6
 
 func validateAppCenterExecution(in AppCenterCommand, execution AppCenterExecution) error {
+	if (execution.SchemaVersion == 7) != (execution.Upgrade != nil) || execution.Upgrade != nil && (!transitionDigest.MatchString(execution.Upgrade.Binding) || execution.Upgrade.Preview.CheckedAt == "") {
+		return ErrAppCenterBinding
+	}
 	adoption := execution.SchemaVersion == 4 && in.Command.Action == "install"
 	absentDelete := execution.SchemaVersion == appCenterAbsentDeleteSchemaVersion && in.Command.Action == "delete"
 	if execution.AppID != in.Command.AppID || execution.AppVersion != in.Command.AppVersion || execution.Action != in.Command.Action ||
-		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3) && in.Command.Action == "upgrade") && !adoption && !absentDelete) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
+		(execution.SchemaVersion != 1 && !((execution.SchemaVersion == 2 || execution.SchemaVersion == 3 || execution.SchemaVersion == 7) && in.Command.Action == "upgrade") && !adoption && !absentDelete) || !transitionDigest.MatchString(execution.ReleaseDigest) ||
 		!transitionDigest.MatchString(execution.TemplateDigest) || !transitionDigest.MatchString(execution.PolicyRevision) || in.Expected.ReleaseDigest == nil {
 		return ErrAppCenterRelease
 	}

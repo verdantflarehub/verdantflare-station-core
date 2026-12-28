@@ -10,6 +10,8 @@ import (
 )
 
 type UpdateLogEntry struct {
+	Preview       *Activity `json:"preview,omitempty"`
+	Execution     *Activity `json:"execution,omitempty"`
 	FinishedAt    time.Time `json:"finishedAt"`
 	Result        string    `json:"result"`
 	SourceVersion string    `json:"sourceVersion"`
@@ -49,8 +51,9 @@ const updateLogSQL = `SELECT o.updated_at,o.status,COALESCE((
  AND p.status='succeeded' AND p.action IN ('install','upgrade','rollback')
  AND p.updated_at < o.updated_at
  ORDER BY p.updated_at DESC,p.operation_id DESC LIMIT 1
-),''),o.app_version,COALESCE(o.error_code,''),COALESCE(o.error_message,'')
+),''),o.app_version,COALESCE(o.error_code,''),COALESCE(o.error_message,''),inputs.execution->'upgrade'->'preview',inputs.execution->'upgrade'->'execution'
 FROM station.app_operations o
+LEFT JOIN station.appcenter_operation_inputs inputs ON inputs.operation_id=o.operation_id
 JOIN station.app_installations i ON i.installation_id=o.installation_id
  AND i.station_id=o.station_id AND i.organization_id=o.organization_id AND i.app_id=o.app_id
 WHERE o.station_id=$1 AND o.organization_id=$2 AND o.app_id=$3
@@ -74,7 +77,7 @@ func (s *Service) UpdateLog(ctx context.Context, user identity.IdentityContext, 
 	for rows.Next() {
 		var e UpdateLogEntry
 		var code, msg string
-		if err := rows.Scan(&e.FinishedAt, &e.Result, &e.SourceVersion, &e.TargetVersion, &code, &msg); err != nil {
+		if err := rows.Scan(&e.FinishedAt, &e.Result, &e.SourceVersion, &e.TargetVersion, &code, &msg, &e.Preview, &e.Execution); err != nil {
 			return nil, err
 		}
 		e.setFailure(code, msg)

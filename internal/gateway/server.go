@@ -275,6 +275,8 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 		"/appcenter/v2/view":                               "GET",
 		"/appcenter/v2/events":                             "GET",
 		"/appcenter/v2/refresh":                            "POST",
+		"/appcenter/v2/upgrade-preview":                    "POST",
+		"/appcenter/v2/upgrade-status":                     "POST",
 		"/appcenter/v2/commands":                           "POST",
 		"/internal/v1/app-installations/authorize":         "POST",
 		"/internal/v1/app-installations/authorize-worker":  "POST",
@@ -620,6 +622,10 @@ func (s *Server) ServeHTTP(original http.ResponseWriter, r *http.Request) {
 	}
 	if route == "/appcenter/v2/refresh" {
 		s.serveAppCenterV2Refresh(w, r, ctx, requestID, user)
+		return
+	}
+	if route == "/appcenter/v2/upgrade-preview" || route == "/appcenter/v2/upgrade-status" {
+		s.serveUpgrade(w, r, ctx, requestID, user, route)
 		return
 	}
 	if route == "/appcenter/v2/commands" {

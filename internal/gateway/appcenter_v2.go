@@ -189,3 +189,42 @@ func (s *Server) repairDatabase(w http.ResponseWriter, r *http.Request, ctx cont
 	}
 	reply(w, 200, map[string]string{"appId": input.AppID, "status": "verified"})
 }
+
+func (s *Server) serveUpgrade(w http.ResponseWriter, r *http.Request, ctx context.Context, id string, u identity.IdentityContext, route string) {
+	w.Header().Set("Cache-Control", "no-store")
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || r.Body == nil || r.URL.RawQuery != "" || s.Operations == nil {
+		failure(w, id, identity.Invalid)
+		return
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	var out any
+	if route == "/appcenter/v2/upgrade-preview" {
+		var q operations.UpgradeQuery
+		if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF {
+			failure(w, id, identity.Invalid)
+			return
+		}
+		out, err = s.Operations.PreviewUpgrade(ctx, u, id, q, s.AppCenterSyncV2)
+	} else {
+		var q struct {
+			OperationID string `json:"operationId"`
+			Key         string `json:"idempotencyKey"`
+		}
+		if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF {
+			failure(w, id, identity.Invalid)
+			return
+		}
+		out, err = s.Operations.UpgradeStatus(ctx, u, q.Key, q.OperationID)
+	}
+	if errors.Is(err, identity.Denied) || errors.Is(err, identity.Invalid) {
+		failure(w, id, err)
+		return
+	}
+	if err != nil {
+		reply(w, 409, ErrorResponse{"UPGRADE_UNAVAILABLE", "Cannot verify upgrade binding or operation", id})
+		return
+	}
+	reply(w, 200, out)
+}

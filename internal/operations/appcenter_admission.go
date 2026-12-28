@@ -341,6 +341,12 @@ func (s *AppCenterAdmissionSource) readWithOptions(ctx context.Context, actor id
 	if s.Runtime == nil {
 		return zero, ErrAppCenterDispatch
 	}
+	if command.upgrade != nil {
+		if execution.SchemaVersion != 2 || command.Action != "upgrade" || installed == nil || !appcenter.VersionNewer(command.AppVersion, installed.AppVersion) {
+			return zero, ErrAppCenterUnsupported
+		}
+		execution.SchemaVersion = 7
+	}
 	inspectReq := &pb.AppCenterInspection{SchemaVersion: uint32(execution.SchemaVersion), UserId: actor.UserID, OrganizationId: actor.OrganizationID, StationId: actor.StationID,
 		AppId: command.AppID, AppVersion: command.AppVersion, Action: command.Action, InstallationId: installationID, TemplateDigest: execution.TemplateDigest, RecoveryBaselineId: execution.RecoveryBaselineID, RecoveryBaselineDigest: execution.RecoveryBaselineDigest}
 	observation, err := s.Runtime.InspectBound(ctx, inspectReq)

@@ -46,6 +46,10 @@ func appCenterDispatchInput(row *pb.AppRequest, prepared, execution, savedHash [
 	}
 	guard := &pb.AppCenterGuard{SchemaVersion: uint32(fixed.SchemaVersion),
 		ReleaseDigest: fixed.ReleaseDigest, TemplateDigest: fixed.TemplateDigest, PolicyRevision: fixed.PolicyRevision, WorkloadUid: fixed.WorkloadUID, RecoveryBaselineId: fixed.RecoveryBaselineID, RecoveryBaselineDigest: fixed.RecoveryBaselineDigest}
+	if u := fixed.Upgrade; u != nil {
+		guard.RequireIdle = u.RequireIdle
+		guard.KeepStopped = u.KeepStopped
+	}
 	if basis := in.Expected.ForceBasisOperationID; basis != nil {
 		// Guard schema 5 is the admin force upgrade: a plain OCI upgrade
 		// (bound schema 2) with no recovery baseline. Older Runtimes reject 5.

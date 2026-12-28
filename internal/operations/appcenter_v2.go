@@ -20,6 +20,8 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 )
 
+var ErrIdleRequired = errors.New("idle condition not met")
+
 type opRowV2 struct {
 	OperationID     string
 	AppID           string
@@ -115,15 +117,6 @@ func (s *Service) AppCenterViewV2(ctx context.Context, user identity.IdentityCon
 	}
 
 	var forceBases map[string]forceBasis
-	if s.AppCenterAdmissionSource != nil {
-		if forceBases, err = readForceBases(ctx, tx, s.StationID, user.OrganizationID); err != nil {
-			if errors.Is(err, appcenter.ErrLimit) {
-				return empty, err
-			}
-			return empty, appcenter.ErrUnavailable
-		}
-	}
-
 	states := s.AppStates
 	if states == nil {
 		states = &appstate.Service{StationID: s.StationID}
@@ -235,11 +228,6 @@ func (s *Service) projectAppCenterViewV2(
 			in.InstallationState = inst.State
 			in.InstalledVersion = inst.AppVersion
 			in.DesiredState = inst.DesiredState
-			if inst.State == "installed" && cand != "" {
-				if fb, ok := forceBases[inst.InstallationID]; ok && fb.usable(user.OrganizationID, s.StationID, appID, inst.InstallationID) {
-					in.ForceUpgradeRequired = true
-				}
-			}
 			sv, hasView := views[inst.InstallationID]
 			if !hasView {
 				sv, hasView = views[appID]
@@ -412,6 +400,19 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 	requestedPurge := req.Options != nil && req.Options.PurgeData != nil && *req.Options.PurgeData
 	requestedForce := req.Options != nil && req.Options.Force != nil && *req.Options.Force
 
+	var update *upgradeRequest
+	if req.Options != nil {
+		opts := req.Options
+		if opts.RequireIdle && opts.PreviewToken == "" {
+			return reject(400, "INVALID_ARGUMENT", "Preview required", nil)
+		}
+		if opts.PreviewToken != "" {
+			if storageAction != "upgrade" || opts.Force != nil || req.TargetVersion == nil {
+				return reject(400, "INVALID_ARGUMENT", "Invalid upgrade options", nil)
+			}
+			update = &upgradeRequest{req.ExpectedRevision, opts.PreviewToken, opts.RequireIdle, opts.DatabaseAccess}
+		}
+	}
 	// Check idempotency replay before evaluating current card revision.
 	if existing, err := s.GetByIdempotencyKey(ctx, user, req.IdempotencyKey); err == nil {
 		var savedPurge, savedForce bool
@@ -419,7 +420,7 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 			return reject(422, "ACTION_NOT_ALLOWED", "Unable to read original operation options", nil)
 		}
 		versionMatch := req.TargetVersion == nil || existing.AppVersion == *req.TargetVersion
-		if existing.AppID == req.CardKey && existing.Action == storageAction && savedPurge == requestedPurge && savedForce == requestedForce && versionMatch {
+		if existing.AppID == req.CardKey && existing.Action == storageAction && savedPurge == requestedPurge && savedForce == requestedForce && versionMatch && sameUpgrade(ctx, s.Pool, existing.OperationID, update) {
 			deadline := existing.UpdatedAt.Add(operationDeadline(existing.Action))
 			if existing.DeadlineAt != nil {
 				deadline = *existing.DeadlineAt
@@ -466,6 +467,9 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 	if matchedAction == nil {
 		return reject(422, "ACTION_NOT_ALLOWED", "Requested action is not allowed in current card state", nil)
 	}
+	if update != nil && (view.Stale || targetCard.CandidateVersion == nil || *targetCard.CandidateVersion != *req.TargetVersion) {
+		return reject(409, "STALE_REVISION", "Refresh the upgrade candidate", nil)
+	}
 	if requestedPurge && (storageAction != "delete" || !isOperatorApp(targetCard.AppID)) {
 		return reject(422, "ACTION_NOT_ALLOWED", "Purge data is only supported when removing operator applications", nil)
 	}
@@ -494,6 +498,7 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 	}
 
 	op, replayed, err := s.submitProtectedV2(ctx, user, Command{
+		upgrade:        update,
 		databaseAccess: req.Options != nil && req.Options.DatabaseAccess,
 		PurgeData:      requestedPurge,
 		RequestID:      req.RequestID,
@@ -519,6 +524,9 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 		}
 		if errors.Is(err, identity.Denied) {
 			return reject(403, "PERMISSION_DENIED", "Permission denied", nil)
+		}
+		if errors.Is(err, ErrIdleRequired) {
+			return reject(409, "ACTION_NOT_ALLOWED", "UPGRADE_DEFERRED: idle condition not confirmed", nil)
 		}
 		if errors.Is(err, ErrForceBasisStale) || errors.Is(err, ErrAppCenterBinding) {
 			return reject(409, "STALE_REVISION", "Application runtime or installation binding changed; refresh and retry", nil)
@@ -708,7 +716,7 @@ func (s *Service) submitProtectedV2(ctx context.Context, u identity.IdentityCont
 		u.UserID, u.OrganizationID, s.StationID, c.IdempotencyKey).Scan(&existingID, &existingAppID, &existingVersion, &existingAction, &savedPurge, &savedForce)
 	if err == nil {
 		versionMatch := existingVersion == c.AppVersion || (c.AppVersion == "" && slices.Contains([]string{"start", "stop", "restart", "delete"}, c.Action))
-		if existingAppID != c.AppID || existingAction != c.Action || savedPurge != c.PurgeData || savedForce != requestedForce || !versionMatch {
+		if existingAppID != c.AppID || existingAction != c.Action || savedPurge != c.PurgeData || savedForce != requestedForce || !versionMatch || !sameUpgrade(ctx, tx, existingID, c.upgrade) {
 			return o, false, identity.Conflict
 		}
 		o, err = read(ctx, tx, u, s.StationID, existingID)
@@ -794,6 +802,13 @@ func (s *Service) submitProtectedV2(ctx context.Context, u identity.IdentityCont
 		return o, false, err
 	}
 	execution := admResult.Execution
+	if c.upgrade != nil {
+		record, e := verifyPreview(u, c, installed, admResult, time.Now())
+		if e != nil {
+			return o, false, e
+		}
+		execution.Upgrade = record
+	}
 
 	if c.Action == "install" || c.Action == "upgrade" {
 		if err = validateAppCenterDependencies(ctx, tx, s.StationID, u.OrganizationID, s.Catalog, c.AppID, c.AppVersion); err != nil {
@@ -845,7 +860,7 @@ func (s *Service) submitProtectedV2(ctx context.Context, u identity.IdentityCont
 			if strings.Contains(pgErr.ConstraintName, "idempotency") {
 				var oldHash []byte
 				if qErr := tx.QueryRow(ctx, `SELECT operation_id::text,request_hash,purge_data FROM station.app_operations WHERE user_id=$1 AND organization_id=$2 AND station_id=$3 AND idempotency_key=$4`, u.UserID, u.OrganizationID, s.StationID, c.IdempotencyKey).Scan(&existingID, &oldHash, &savedPurge); qErr == nil {
-					if savedPurge != c.PurgeData || !bytes.Equal(oldHash, sum[:]) {
+					if savedPurge != c.PurgeData || !bytes.Equal(oldHash, sum[:]) || !sameUpgrade(ctx, tx, existingID, c.upgrade) {
 						return o, false, identity.Conflict
 					}
 					o, qErr = read(ctx, tx, u, s.StationID, existingID)
