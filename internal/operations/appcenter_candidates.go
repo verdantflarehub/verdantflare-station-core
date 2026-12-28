@@ -100,9 +100,6 @@ func (s *AppCenterAdmissionSource) projectCandidateWithInstalled(ctx context.Con
 				err = ErrAppCenterDependencyUnsatisfied
 			}
 		}
-		if err == nil && checkCtx.Err() != nil {
-			err = appcenter.ErrUnavailable
-		}
 		if err == nil && s.Runtime == nil {
 			err = ErrAppCenterDispatch
 		}

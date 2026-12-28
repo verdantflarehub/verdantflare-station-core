@@ -19,7 +19,9 @@ func isOperatorApp(id string) bool {
 	return false
 }
 func (s *Service) prepareOperatorDatabase(ctx context.Context, appID, action string, purge bool) error {
-
+	if !isOperatorApp(appID) {
+		return nil
+	}
 	if action != "install" && action != "upgrade" && action != "delete" && action != "remove" {
 		return nil
 	}

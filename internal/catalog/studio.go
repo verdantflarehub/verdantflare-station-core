@@ -175,16 +175,9 @@ func (s *Service) ResolveStudioRegistration(ctx context.Context, appID, appVersi
 			PackageDigest: expectedPackageDigest,
 		}
 	}
-	// RefreshMarket and candidate resolution may already have fetched this
-	// immutable version. A catalog key alone does not bind an installation.
-	appVer, cached := s.versionCache[appID+"@"+appVersion]
 	s.mu.RUnlock()
 
-	var err error
-	if !cached || appVer.AppID != appID || appVer.Version != appVersion || appVer.Chart == nil ||
-		strings.ToLower(strings.TrimSpace(appVer.Chart.PackageDigest)) != expectedPackageDigest {
-		appVer, err = s.requestMarketVersion(ctx, appID, appVersion)
-	}
+	appVer, err := s.requestMarketVersion(ctx, appID, appVersion)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.mu.Lock()
@@ -205,8 +198,7 @@ func (s *Service) ResolveStudioRegistration(ctx context.Context, appID, appVersi
 		}
 	}
 
-	if (appVer.AppID != "" && appVer.AppID != appID) || (appVer.Version != "" && appVer.Version != appVersion) ||
-		appVer.Chart == nil || strings.ToLower(strings.TrimSpace(appVer.Chart.PackageDigest)) != expectedPackageDigest {
+	if appVer.Chart == nil || strings.ToLower(strings.TrimSpace(appVer.Chart.PackageDigest)) != expectedPackageDigest {
 		res := StudioResolution{
 			Source:        "market",
 			Status:        "digest_mismatch",

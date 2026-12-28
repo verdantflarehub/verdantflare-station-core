@@ -20,7 +20,6 @@ func TestResolveStudioRegistrationCacheMismatchAndColdRecovery(t *testing.T) {
 	var failMarket atomic.Bool
 	var hits atomic.Int32
 	var returnMismatch atomic.Bool
-	var wrongApp atomic.Bool
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -37,13 +36,9 @@ func TestResolveStudioRegistrationCacheMismatchAndColdRecovery(t *testing.T) {
 			if returnMismatch.Load() {
 				pkgDigest = otherDigest
 			}
-			appID := "world-mcp"
-			if wrongApp.Load() {
-				appID = "other"
-			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"appId":   appID,
+				"appId":   "world-mcp",
 				"version": "0.2.0",
 				"chart": map[string]any{
 					"ociRef":         "oci://registry.verdantflare.ai/charts/world-mcp",
@@ -80,29 +75,6 @@ func TestResolveStudioRegistrationCacheMismatchAndColdRecovery(t *testing.T) {
 
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	svc.SetClock(func() time.Time { return now })
-
-	// Matching installed version uses the existing catalog response even
-	// during an outage. Mutating the returned block cannot affect the cache.
-	failMarket.Store(true)
-	before := hits.Load()
-	warm := svc.ResolveStudioRegistration(context.Background(), "world-mcp", "0.2.0", goodDigest)
-	if warm.Studio == nil || warm.Studio.Digest != studioDig || hits.Load() != before {
-		t.Fatalf("catalog version was not reused: %+v", warm)
-	}
-	warm.Studio.Digest = ""
-	if svc.versionCache["world-mcp@0.2.0"].Studio.Digest != studioDig {
-		t.Fatal("returned registration aliases the market version")
-	}
-	// A cached response for a different digest must never serve the
-	// registration, even when the version string is identical.
-	miss := svc.ResolveStudioRegistration(context.Background(), "world-mcp", "0.2.0", otherDigest)
-	if miss.Studio != nil || miss.Status != "unavailable" || hits.Load() != before+1 {
-		t.Fatalf("unexpected lookup for another digest: %+v", miss)
-	}
-	// Simulate a restart without the installed version in either cache.
-	svc.studioCache = nil
-	svc.studioMiss = nil
-	svc.versionCache = nil
 
 	// 1. Cold cache with Market unavailable -> STUDIO_UNAVAILABLE and cached for 30s TTL.
 	failMarket.Store(true)
@@ -141,14 +113,6 @@ func TestResolveStudioRegistrationCacheMismatchAndColdRecovery(t *testing.T) {
 	if resMismatch.Status != "digest_mismatch" || resMismatch.ReasonCode != "STUDIO_DIGEST_MISMATCH" || resMismatch.Studio != nil {
 		t.Fatalf("expected STUDIO_DIGEST_MISMATCH, got %+v", resMismatch)
 	}
-
-	// Even a matching package digest cannot override a conflicting identity.
-	wrongApp.Store(true)
-	conflict := svc.ResolveStudioRegistration(context.Background(), "world-mcp", "0.2.0", otherDigest)
-	if conflict.Studio != nil || conflict.ReasonCode != "STUDIO_DIGEST_MISMATCH" {
-		t.Fatalf("unexpected registration for another app: %+v", conflict)
-	}
-	wrongApp.Store(false)
 
 	// 4. Empty packageDigest -> static fallback.
 	resStatic := svc.ResolveStudioRegistration(context.Background(), "world-mcp", "0.2.0", "")

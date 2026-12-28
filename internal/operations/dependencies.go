@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
@@ -216,36 +215,25 @@ func EnrichFactsStudio(ctx context.Context, cat *catalog.Service, facts *appcent
 	if facts == nil {
 		return
 	}
-	// Only a single worker writes each card. Never publish a partial revision
-	// or let a slow version prevent unrelated cached registrations from loading.
-	jobs := make(chan int, len(facts.Items))
 	for i := range facts.Items {
 		item := &facts.Items[i]
 		if item.Installation == nil || item.Installation.State != "installed" {
 			continue
 		}
-		if marketPackageDigests[item.Installation.InstallationID] == "" {
+		pkgDigest := ""
+		if marketPackageDigests != nil {
+			pkgDigest = marketPackageDigests[item.Installation.InstallationID]
+		}
+		if pkgDigest == "" {
 			item.StudioSource = "static"
 			item.StudioReasonCode = nil
 			item.Studio = nil
 			continue
 		}
-		jobs <- i
+		res := cat.ResolveStudioRegistration(ctx, item.AppID, item.Installation.AppVersion, pkgDigest)
+		item.StudioSource = res.Source
+		item.StudioReasonCode = appcenter.Text(res.ReasonCode)
+		item.Studio = res.Studio
 	}
-	close(jobs)
-	var workers sync.WaitGroup
-	for range min(4, len(jobs)) {
-		workers.Go(func() {
-			for i := range jobs {
-				item := &facts.Items[i]
-				digest := marketPackageDigests[item.Installation.InstallationID]
-				res := cat.ResolveStudioRegistration(ctx, item.AppID, item.Installation.AppVersion, digest)
-				item.StudioSource = res.Source
-				item.StudioReasonCode = appcenter.Text(res.ReasonCode)
-				item.Studio = res.Studio
-			}
-		})
-	}
-	workers.Wait()
 	facts.RecomputeRevision()
 }
