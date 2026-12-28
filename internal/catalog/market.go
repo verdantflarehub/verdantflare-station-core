@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -358,6 +359,7 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 		}
 		so := item.sortOrder
 		entry := Entry{
+			DatabaseTasks:  item.needsFetch && versions[idx].Version == item.ver && slices.Contains(versions[idx].Capabilities, "database.own.readwrite.tasks"),
 			AppID:          item.appID,
 			DisplayName:    item.displayName,
 			GroupID:        item.groupID,

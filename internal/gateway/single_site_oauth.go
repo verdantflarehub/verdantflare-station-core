@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
+	"github.com/verdantflarehub/verdantflare-station-core/internal/operations"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ type siteEnvelope struct {
 }
 
 type siteService struct {
+	ops      *operations.Service
 	registry *serviceidentity.Registry
 	oauth    *identity.SiteOAuth
 	next     http.Handler
@@ -43,7 +45,7 @@ func newSiteService(s *identity.Service, origin string, paths []string, workBudd
 	if err != nil {
 		return nil, err
 	}
-	return &siteService{reg, o, next}, nil
+	return &siteService{registry: reg, oauth: o, next: next}, nil
 }
 
 func (s *siteService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +177,23 @@ func (s *siteService) handle(ctx context.Context, in siteEnvelope) (any, error) 
 		}
 		loc, err := s.oauth.Decide(ctx, d.Request, d.Session, d.Proof, d.Decision)
 		return map[string]string{"location": loc}, err
+	case "database-repair":
+		var d struct {
+			Token    string `json:"token"`
+			Resource string `json:"resource"`
+			AppID    string `json:"appId"`
+		}
+		if !read(&d) || d.AppID == "" || s.ops == nil {
+			return nil, identity.Invalid
+		}
+		actor, err := s.oauth.Introspect(ctx, d.Token, d.Resource)
+		if err != nil {
+			return nil, err
+		}
+		if err = s.ops.RepairDatabase(ctx, identity.IdentityContext{UserID: actor.UserID, OrganizationID: actor.OrganizationID}, d.AppID); err != nil {
+			return map[string]string{"status": "failed", "message": operations.DatabaseFailure(err)}, nil
+		}
+		return map[string]string{"appId": d.AppID, "status": "verified"}, nil
 	case "introspect":
 		var d struct {
 			Token    string `json:"token"`

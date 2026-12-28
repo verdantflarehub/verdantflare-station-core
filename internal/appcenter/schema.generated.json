@@ -2070,6 +2070,10 @@
           "options": {
             "type": "object",
             "properties": {
+              "databaseAccess": {
+                "type": "boolean",
+                "description": "确认本应用读写自身数据库空间。"
+              },
               "purgeData": {
                 "description": "D3：仅 remove 可用；true 时同时删除任务台账 schema，默认 false 只撤销数据库登录。",
                 "type": "boolean"
