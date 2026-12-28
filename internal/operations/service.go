@@ -36,7 +36,6 @@ func (e *ErrOperationInProgress) Is(target error) bool {
 
 type Command struct {
 	upgrade             *upgradeRequest
-	databaseAccess      bool
 	PurgeData           bool   `json:"purge_data,omitempty"`
 	ExpectedWorkloadUID string `json:"expected_workload_uid,omitempty"`
 	RequestID           string `json:"request_id"`
