@@ -301,3 +301,27 @@ func TestRefreshMarketFetchesVersionsConcurrently(t *testing.T) {
 		t.Fatalf("expected %d entries, got %d", totalApps, len(svc.Entries()))
 	}
 }
+
+func TestIncompleteRefreshWarmsOtherVersionsWithoutPublishing(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "apps.yaml") {
+			fmt.Fprint(w, "schemaVersion: 2\nitems:\n")
+			for i := range 16 {
+				fmt.Fprintf(w, "  - {appId: app-%02d, groupId: system, brand: vf, version: 1.0.0}\n", i)
+			}
+			return
+		}
+		calls.Add(1)
+		fmt.Fprintf(w, `{"version":"1.0.0","chart":{"ociRef":"oci://example.test/chart","version":"1.0.0","manifestDigest":"sha256:%064x","packageDigest":"sha256:%064x"}}`, 1, 2)
+	}))
+	defer server.Close()
+	s := &Service{marketCfg: &MarketConfig{BaseURL: server.URL, HTTPClient: server.Client()}, versionMiss: map[string]time.Time{"app-00@1.0.0": time.Now().Add(time.Minute)}}
+	if err := s.RefreshMarket(context.Background()); err == nil || len(s.Entries()) != 0 || calls.Load() != 15 {
+		t.Fatalf("partial refresh err=%v calls=%d", err, calls.Load())
+	}
+	delete(s.versionMiss, "app-00@1.0.0")
+	if err := s.RefreshMarket(context.Background()); err != nil || len(s.Entries()) != 16 || calls.Load() != 16 {
+		t.Fatalf("retry err=%v calls=%d", err, calls.Load())
+	}
+}

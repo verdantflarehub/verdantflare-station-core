@@ -289,8 +289,8 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 
 	versions := make([]marketAppVersion, len(pending))
 	if len(fetchIndices) > 0 {
-		fetchCtx, cancelFetch := context.WithCancel(ctx)
-		defer cancelFetch()
+		// Keep successful immutable versions warm even when another lookup fails.
+		// The caller bounds the sweep. Only a complete catalog can replace entries.
 		workers := 8
 		if len(fetchIndices) < workers {
 			workers = len(fetchIndices)
@@ -311,17 +311,17 @@ func (s *Service) RefreshMarket(ctx context.Context) error {
 			go func() {
 				defer wg.Done()
 				for idx := range jobs {
-					if fetchCtx.Err() != nil {
+					if err := ctx.Err(); err != nil {
+						errOnce.Do(func() { firstErr = err })
 						return
 					}
 					item := pending[idx]
-					appVer, vErr := s.fetchMarketVersion(fetchCtx, item.appID, item.ver)
+					appVer, vErr := s.fetchMarketVersion(ctx, item.appID, item.ver)
 					if vErr != nil {
 						errOnce.Do(func() {
 							firstErr = fmt.Errorf("fetch market version %s@%s: %w", item.appID, item.ver, vErr)
-							cancelFetch()
 						})
-						return
+						continue
 					}
 					versions[idx] = appVer
 				}
