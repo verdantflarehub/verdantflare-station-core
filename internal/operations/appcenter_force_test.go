@@ -267,7 +267,7 @@ func TestAppCenterDispatchInputForceGuard(t *testing.T) {
 }
 
 // Integration: needs STATION_TEST_DATABASE_URL (skipped otherwise).
-func TestForceUpgradeDatabaseAcceptanceAuditAndDispatch(t *testing.T) {
+func TestForceUpgradeDatabaseLegacyReplayAndDispatch(t *testing.T) {
 	svc, actor, transition, _ := transitionDatabase(t)
 	ctx := context.Background()
 	digest, uid := "sha256:"+strings.Repeat("a", 64), uuid.NewString()
@@ -302,9 +302,31 @@ func TestForceUpgradeDatabaseAcceptanceAuditAndDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, err := svc.SubmitAppCenter(ctx, actor, force, admit)
-	if err != nil || op.Status != "accepted" {
-		t.Fatal("force upgrade not accepted", op, err)
+	if _, err = svc.SubmitAppCenter(ctx, actor, force, admit); !errors.Is(err, ErrAppCenterUnsupported) {
+		t.Fatal("new force submission", err)
+	}
+	// Seed a historical accepted request. New submissions cannot create a protocol 5 operation.
+	op := Operation{OperationID: uuid.Must(uuid.NewV7()).String()}
+	hash := appCenterHash(force)
+	tx, err := svc.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `INSERT INTO station.app_operations(operation_id,request_id,user_id,organization_id,station_id,app_id,app_version,action,status,phase,idempotency_key,request_hash,expected_workload_uid,force_basis_operation_id,accepted_at,deadline_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,'upgrade','accepted','checking',$8,$9,'',$10,now(),now()+interval '5 minutes')`, op.OperationID, force.Command.RequestID, actor.UserID, actor.OrganizationID, actor.StationID, force.Command.AppID, force.Command.AppVersion, force.Command.IdempotencyKey, hash[:], normal.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, _ := admit(ctx, actor, force.Command, nil)
+	if err = bindInstallationOperation(ctx, tx, transition.InstallationID, op.OperationID, "upgrade"); err != nil {
+		t.Fatal(err)
+	}
+	if err = bindAppCenterInput(ctx, tx, op.OperationID, force, execution); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if replay, err := svc.SubmitAppCenter(ctx, actor, force, nil); err != nil || replay.OperationID != op.OperationID {
 		t.Fatal("force replay duplicated", replay, err)
@@ -314,11 +336,8 @@ func TestForceUpgradeDatabaseAcceptanceAuditAndDispatch(t *testing.T) {
 	if _, err := svc.SubmitAppCenter(ctx, actor, unforced, admit); !errors.Is(err, identity.Conflict) {
 		t.Fatal("idempotency key changed force mode", err)
 	}
-	var stored string
-	var details map[string]string
-	if err := svc.Pool.QueryRow(ctx, `SELECT o.force_basis_operation_id::text,a.details FROM station.app_operations o JOIN station.audit_events a ON a.request_id=o.request_id AND a.action='app.upgrade.force.accepted' WHERE o.operation_id=$1`, op.OperationID).Scan(&stored, &details); err != nil ||
-		stored != normal.OperationID || details["forceBasisOperationId"] != normal.OperationID || details["idempotencyKey"] != "force-upgrade-key" || details["installationId"] != transition.InstallationID || details["packageDigest"] != digest {
-		t.Fatal("force not durably recorded", stored, details, err)
+	if _, err = svc.UpgradeStatus(ctx, actor, "", op.OperationID); err != nil {
+		t.Fatal("old status", err)
 	}
 	stub := &protectedRuntimeStub{}
 	svc.AppCenterRuntime = stub
@@ -330,14 +349,14 @@ func TestForceUpgradeDatabaseAcceptanceAuditAndDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SubmitAppCenter(ctx, actor, again, admit); !errors.Is(err, ErrForceBasisStale) {
+	if _, err := svc.SubmitAppCenter(ctx, actor, again, admit); !errors.Is(err, ErrAppCenterUnsupported) {
 		t.Fatal("reused force basis accepted", err)
 	}
 	unknown := uuid.Must(uuid.NewV7()).String()
 	if again, err = upgrade("force-unknown-key", &unknown); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SubmitAppCenter(ctx, actor, again, admit); !errors.Is(err, ErrForceBasisStale) {
+	if _, err := svc.SubmitAppCenter(ctx, actor, again, admit); !errors.Is(err, ErrAppCenterUnsupported) {
 		t.Fatal("unknown force basis accepted", err)
 	}
 }

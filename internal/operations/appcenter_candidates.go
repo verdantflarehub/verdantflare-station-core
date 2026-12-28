@@ -172,8 +172,7 @@ func (s *AppCenterAdmissionSource) project(ctx context.Context, actor identity.I
 		go func() {
 			defer workers.Done()
 			for i := range jobs {
-				schema := s.projectCandidateWithInstalled(ctx, actor, &facts.Items[i], foreign[facts.Items[i].AppID], installedVersions, time.Now())
-				projectForceUpgrade(actor, &facts.Items[i], forceBases, schema)
+				s.projectCandidateWithInstalled(ctx, actor, &facts.Items[i], foreign[facts.Items[i].AppID], installedVersions, time.Now())
 			}
 		}()
 	}

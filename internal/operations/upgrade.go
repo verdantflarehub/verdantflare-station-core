@@ -7,13 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appcenter"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/appstate"
 	"github.com/verdantflarehub/verdantflare-station-core/internal/identity"
 	pb "github.com/verdantflarehub/verdantflare-station-core/internal/runtimev1"
-	"slices"
-	"strings"
-	"time"
 )
 
 type UpgradeQuery struct {
@@ -141,7 +142,7 @@ func (s *Service) PreviewUpgrade(ctx context.Context, u identity.IdentityContext
 		}
 		expires := time.Now().Add(time.Minute)
 		proof := previewProof{proofTarget(u, c, &i, r), a, expires.Unix()}
-		return map[string]any{"cardKey": q.CardKey, "installationId": i.InstallationID, "currentVersion": i.AppVersion, "targetVersion": q.TargetVersion, "expectedRevision": q.ExpectedRevision, "checkedAt": a.CheckedAt, "activity": a, "previewToken": signPreview(proof), "expiresAt": expires.UTC().Format(time.RFC3339)}, nil
+		return map[string]any{"manifestDigest": r.Execution.ReleaseDigest, "packageDigest": r.Execution.TemplateDigest, "cardKey": q.CardKey, "installationId": i.InstallationID, "currentVersion": i.AppVersion, "targetVersion": q.TargetVersion, "expectedRevision": q.ExpectedRevision, "checkedAt": a.CheckedAt, "activity": a, "previewToken": signPreview(proof), "expiresAt": expires.UTC().Format(time.RFC3339)}, nil
 	}
 	return nil, ErrAppCenterBinding
 }
@@ -165,9 +166,19 @@ func (s *Service) UpgradeStatus(ctx context.Context, u identity.IdentityContext,
 	if err != nil || op.Action != "upgrade" {
 		return nil, ErrAppCenterBinding
 	}
-	var record UpgradeRecord
-	if err = s.Pool.QueryRow(ctx, `SELECT execution->'upgrade' FROM station.appcenter_operation_inputs WHERE operation_id=$1 AND execution ? 'upgrade'`, op.OperationID).Scan(&record); err != nil {
+	var preview, execution *Activity
+	var installation, version, desired, state, manifest string
+	err = s.Pool.QueryRow(ctx, `SELECT inp.execution->'upgrade'->'preview',inp.execution->'upgrade'->'execution',
+ COALESCE(o.installation_id::text,''),COALESCE(i.app_version,''),COALESCE(i.desired_state,''),COALESCE(i.state,''),COALESCE(inp.execution->>'releaseDigest','')
+ FROM station.app_operations o LEFT JOIN station.appcenter_operation_inputs inp USING(operation_id)
+ LEFT JOIN station.app_installations i ON i.installation_id=o.installation_id AND i.station_id=o.station_id AND i.organization_id=o.organization_id AND i.app_id=o.app_id
+ WHERE o.operation_id=$1 AND o.user_id=$2 AND o.organization_id=$3 AND o.station_id=$4`, op.OperationID, u.UserID, u.OrganizationID, s.StationID).Scan(&preview, &execution, &installation, &version, &desired, &state, &manifest)
+	if err != nil {
 		return nil, ErrAppCenterBinding
 	}
-	return map[string]any{"operation": map[string]string{"operation_id": op.OperationID, "app_id": op.AppID, "app_version": op.AppVersion, "status": op.Status, "phase": op.Phase}, "preview": record.Preview, "execution": record.Execution, "taskResult": "unverified"}, nil
+	return map[string]any{
+		"operation":      map[string]string{"operation_id": op.OperationID, "app_id": op.AppID, "app_version": op.AppVersion, "status": op.Status, "phase": op.Phase},
+		"installationId": installation, "installedVersion": version, "installationState": state, "desiredState": desired, "manifestDigest": manifest,
+		"preview": preview, "execution": execution, "taskResult": "unverified",
+	}, nil
 }

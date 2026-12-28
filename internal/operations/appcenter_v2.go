@@ -473,8 +473,8 @@ func (s *Service) SubmitAppCenterV2(ctx context.Context, user identity.IdentityC
 	if requestedPurge && (storageAction != "delete" || !isOperatorApp(targetCard.AppID)) {
 		return reject(422, "ACTION_NOT_ALLOWED", "Purge data is only supported when removing operator applications", nil)
 	}
-	if requestedForce && storageAction != "upgrade" {
-		return reject(422, "ACTION_NOT_ALLOWED", "Force option is only supported for upgrade commands", nil)
+	if requestedForce {
+		return reject(422, "ACTION_NOT_ALLOWED", "Use the upgrade preview for new commands", nil)
 	}
 
 	appVersion := ""
@@ -775,12 +775,7 @@ func (s *Service) submitProtectedV2(ctx context.Context, u identity.IdentityCont
 			return o, false, ErrAppCenterBinding
 		}
 		if requestedForce {
-			b, fbErr := scanForceBasis(tx.QueryRow(ctx, `SELECT `+forceBasisColumns+` FROM station.app_installations i JOIN station.app_operations o ON o.operation_id=i.last_operation_id WHERE i.installation_id=$1`, installed.InstallationID))
-			if fbErr != nil || !b.usable(u.OrganizationID, s.StationID, c.AppID, installed.InstallationID) {
-				return o, false, ErrForceBasisStale
-			}
-			basis := b.OperationID
-			forceBasisID = &basis
+			return o, false, ErrAppCenterUnsupported
 		}
 	case "start", "stop", "restart":
 		if installed == nil || installed.State != "installed" {

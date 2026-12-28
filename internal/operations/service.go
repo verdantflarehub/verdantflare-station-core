@@ -163,8 +163,9 @@ func (s *Service) submit(ctx context.Context, u identity.IdentityContext, c Comm
 			}
 			return o, err
 		}
-		if err = validateForceBasis(ctx, tx, u, *constrained, installed); err != nil {
-			return o, err
+		// Only an exact replay above can use the retired force protocol.
+		if constrained.Expected.ForceBasisOperationID != nil {
+			return o, ErrAppCenterUnsupported
 		}
 		if admission == nil {
 			return o, ErrAppCenterRelease
